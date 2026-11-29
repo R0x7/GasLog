@@ -20,7 +20,8 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
 
-enum class Src { NONE, PHOTO, LIVE, CALC, NEARBY }
+/** CHECKED: two reads agreed, or the numbers check each other out; never read again. */
+enum class Src { NONE, PHOTO, LIVE, CHECKED, CALC, NEARBY }
 
 enum class Screen { LOG, STATS }
 
@@ -264,13 +265,23 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
         }
         val list = photos.map { it.base64 }
         if (list.isEmpty() || reading) return
+        if (coreFields.all { it.src == Src.CHECKED }) {
+            readStatus = "All numbers are already confirmed ✓"
+            return
+        }
         viewModelScope.launch {
             reading = true
-            readStatus = "Reading the numbers…"
+            readStatus = if (coreFields.any { it.src == Src.LIVE }) "Double-checking with the photo…" else "Reading the numbers…"
             try {
                 val r = withContext(Dispatchers.IO) { GeminiClient.read(key, list, previousOdo()) }
-                applyReading(r, onlyEmpty)
-                readStatus = if (r.notes.isNotBlank()) "⚠️ ${r.notes}" else "Done — check the numbers below."
+                val off = applyReading(r, onlyEmpty)
+                val ok = coreFields.count { it.src == Src.CHECKED }
+                readStatus = when {
+                    off.isNotEmpty() -> "⚠️ The photo shows ${off.joinToString()} — different from the live scan. Check those."
+                    r.notes.isNotBlank() -> "⚠️ ${r.notes}"
+                    ok == coreFields.size -> "All numbers confirmed ✓"
+                    else -> "Done — $ok of ${coreFields.size} confirmed, check the rest below."
+                }
             } catch (e: Exception) {
                 readStatus = if (Connectivity.isNetworkError(e)) {
                     "No connection, so the photos can't be read right now. Type the numbers in — the fill-up will be sent when you're back online."
@@ -281,23 +292,52 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun applyReading(r: Reading, onlyEmpty: Boolean = false) {
-        fun put(f: FieldState, value: Double?, decimals: Int) {
-            if (value != null && (!onlyEmpty || f.text.isBlank() || f.src == Src.CALC)) setNum(f, value, decimals, Src.PHOTO)
+    /**
+     * Puts Gemini's reading in the form. Confirmed numbers are left alone. A live-scanned number the photo
+     * agrees with becomes confirmed; one it disagrees with is kept and returned ("gallons 8.024") to check.
+     */
+    private fun applyReading(r: Reading, onlyEmpty: Boolean = false): List<String> {
+        val off = mutableListOf<String>()
+        fun put(f: FieldState, value: Double?, decimals: Int, name: String) {
+            if (value == null || f.src == Src.CHECKED) return
+            val text = String.format(Locale.US, "%.${decimals}f", value)
+            when {
+                f.src == Src.LIVE && f.text == text -> f.src = Src.CHECKED
+                f.src == Src.LIVE -> off += "$name $text"
+                !onlyEmpty || f.text.isBlank() || f.src == Src.CALC -> setNum(f, value, decimals, Src.PHOTO)
+            }
         }
-        put(ppg, r.ppg, 3)
-        put(gallons, r.gallons, 3)
-        put(cost, r.cost, 2)
-        put(odo, r.odo, 0)
-        put(tripA, tripFix(r.tripA, r.odo ?: GasSheet.num(odo.text)), 1)
-        put(octane, r.octane, 0)
+        put(ppg, r.ppg, 3, "\$/gal")
+        put(gallons, r.gallons, 3, "gallons")
+        put(cost, r.cost, 2, "cost")
+        put(odo, r.odo, 0, "odometer")
+        put(tripA, tripFix(r.tripA, r.odo ?: GasSheet.num(odo.text)), 1, "Trip A")
+        put(octane, r.octane, 0, "octane")
         // A remembered station near here beats the brand on the pump ("Valero Big Bear" vs "Valero").
         if (r.station.isNotBlank() && place.src != Src.NEARBY && (!onlyEmpty || place.text.isBlank())) {
             val match = config?.places?.firstOrNull { it.equals(r.station, ignoreCase = true) }
             place.text = match ?: r.station
             place.src = Src.PHOTO
         }
+        confirmByMath()
         fillGaps()
+        return off
+    }
+
+    private val coreFields get() = listOf(ppg, gallons, cost, odo, tripA)
+
+    /** Read numbers that check each other out are confirmed: price × gallons = total, Trip A = odometer change. */
+    private fun confirmByMath() {
+        fun read(f: FieldState) = if (f.src == Src.PHOTO || f.src == Src.LIVE || f.src == Src.CHECKED) GasSheet.num(f.text) else null
+        val p = read(ppg)
+        val g = read(gallons)
+        val c = read(cost)
+        // Strict: the pump rounds the total to the cent, so any misread digit (bar the last gallons one) shows.
+        if (p != null && g != null && c != null && abs(p * g - c) <= 0.006) listOf(ppg, gallons, cost).forEach { it.src = Src.CHECKED }
+        val o = read(odo)
+        val t = read(tripA)
+        val last = previousOdo()
+        if (o != null && t != null && last != null && o > last && abs(o - last - t) <= 3) listOf(odo, tripA).forEach { it.src = Src.CHECKED }
     }
 
     /**
@@ -345,11 +385,15 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Puts the live-scanned numbers in the form. [snapshots] (frames grabbed while scanning) become photos,
-     * and if something is still missing, Gemini reads those frames to fill only the gaps.
+     * and Gemini reads those frames to double-check what isn't confirmed yet and fill the gaps.
      */
     fun applyLive(values: Map<LiveField, Double>, snapshots: List<android.graphics.Bitmap>) {
         liveScan = false
-        for ((f, v) in values) setNum(fieldFor(f), v, f.decimals, Src.LIVE)
+        for ((f, v) in values) {
+            val field = fieldFor(f)
+            if (field.src != Src.CHECKED) setNum(field, v, f.decimals, Src.LIVE)
+        }
+        confirmByMath()
         fillGaps()
         val got = values.size
         readStatus = if (got == 0) null else "Scanned $got number${if (got == 1) "" else "s"} live — check them below."
@@ -360,9 +404,8 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.Default) { snapshots.take(room).map { PhotoUtils.fromBitmap(it) } }
             }.getOrDefault(emptyList())
             photos += prepared
-            val v = values()
-            val missing = listOf(v.ppg, v.gallons, v.cost, v.odo, v.tripA).any { it == null }
-            if (missing && prepared.isNotEmpty() && prefs.geminiKey.isNotBlank() &&
+            val unconfirmed = coreFields.any { it.src != Src.CHECKED }
+            if (unconfirmed && prepared.isNotEmpty() && prefs.geminiKey.isNotBlank() &&
                 Connectivity.isOnline(getApplication<Application>())
             ) readPhotos(onlyEmpty = true)
         }

@@ -516,12 +516,14 @@ private fun FormCard(vm: GasViewModel, cfg: LogConfig) {
 private fun FormField(vm: GasViewModel, f: FieldState, label: String, keyboard: KeyboardType, modifier: Modifier) {
     val accent = when (f.src) {
         Src.PHOTO, Src.LIVE -> photoColor()
+        Src.CHECKED -> checkedColor()
         Src.CALC, Src.NEARBY -> calcColor()
         Src.NONE -> null
     }
     val suffix = when (f.src) {
         Src.PHOTO -> " · photo"
         Src.LIVE -> " · live"
+        Src.CHECKED -> " · ✓ confirmed"
         Src.CALC -> " · calc"
         Src.NEARBY -> " · nearby"
         Src.NONE -> ""

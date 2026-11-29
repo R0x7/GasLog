@@ -46,3 +46,7 @@ fun photoColor(): Color = if (isSystemInDarkTheme()) Color(0xFF74C0FC) else Colo
 /** Border/label color for values the app calculated. */
 @Composable
 fun calcColor(): Color = if (isSystemInDarkTheme()) Color(0xFFB197FC) else Color(0xFF7048E8)
+
+/** Border/label color for values two reads agreed on. */
+@Composable
+fun checkedColor(): Color = if (isSystemInDarkTheme()) Color(0xFF69DB7C) else Color(0xFF2B8A3E)
