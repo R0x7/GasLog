@@ -127,6 +127,33 @@ class LiveReaderTest {
     }
 
     @Test
+    fun mazdaOdometerBesideTheTripIsNotTakenForTheTrip() {
+        // The odometer line sits right by the TRIP A label; only an odometer runs to five whole digits.
+        val picks = LiveReader.analyze(
+            mazda3(at("140.4mile", 465, 1005, 675, 1058), at("52318 mile", 465, 1065, 675, 1118)),
+            LiveHint(),
+        )
+        assertEquals(52318.0, picks.value(LiveField.ODO)!!, 1e-9)
+        assertEquals(140.4, picks.value(LiveField.TRIP_A)!!, 1e-9)
+    }
+
+    @Test
+    fun odometerNextToRangeOrAverageLabel() {
+        val picks = LiveReader.analyze(listOf(line("RANGE"), line("52318 mi"), line("AVG MPG")), LiveHint())
+        assertEquals(52318.0, picks.value(LiveField.ODO)!!, 1e-9)
+    }
+
+    @Test
+    fun odometerFoundWhenFillUpsWereSkipped() {
+        // Last logged fill-up was 4,000 miles ago: still an odometer, just a weaker clue.
+        val picks = LiveReader.analyze(listOf(line("52318 mi"), line("TRIP A 312.4 mi")), LiveHint(lastOdo = 48318.0))
+        assertEquals(52318.0, picks.value(LiveField.ODO)!!, 1e-9)
+        // Lower than last time can't be this car's odometer.
+        val back = LiveReader.analyze(listOf(line("42318 mi")), LiveHint(lastOdo = 48318.0))
+        assertNull(back.value(LiveField.ODO))
+    }
+
+    @Test
     fun tachMultiplierIsNotATrip() {
         // Last fill was 100 miles ago: "x1000" must not pass for 100.0.
         val picks = LiveReader.analyze(mazda3(), LiveHint(lastOdo = 60000.0, odoNow = 60100.0))

@@ -157,11 +157,14 @@ object LiveReader {
                 // A unit right after the number decides, except "mi"/"km": that only says it's a distance, and a
                 // label ("TRIP A", "ODO", "RANGE") beside or above it says which one.
                 val unit = unitOf(after)
+                // Only an odometer runs to five whole digits: a TRIP, RANGE or AVG label beside one is another number's.
+                val long = frac.isEmpty() && whole.count(Char::isDigit) >= 5
+                val fits = { l: Label -> !long || l == Label.ODO }
                 val label = when {
                     before.endsWith("x") || before.endsWith("X") || before.endsWith("×") -> Label.IGNORE // tach "x1000"
                     unit != null && unit != Label.DIST -> unit
-                    else -> labelOf(before) ?: labelOf(after)
-                        ?: nearestLabel(line, labelLines)?.takeIf { unit == null || it in DISTANCES }
+                    else -> labelOf(before) ?: labelOf(after)?.takeIf(fits)
+                        ?: nearestLabel(line, labelLines.filter { fits(it.second) })?.takeIf { unit == null || it in DISTANCES }
                         ?: unit
                 }
                 out += NumToken(
@@ -350,8 +353,9 @@ object LiveReader {
                     t.label == Label.ODO -> 1
                     nearLast && t.label == Label.DIST -> 2
                     nearLast -> 1
-                    last == null && t.label == Label.DIST && t.digits >= 4 -> 1
-                    last == null && looksOdo -> 1
+                    // Further on than that (fill-ups not logged): still fine if it looks like an odometer.
+                    (last == null || t.value > last) && t.label == Label.DIST && t.digits >= 4 -> 1
+                    (last == null || t.value > last) && looksOdo -> 1
                     else -> 0
                 }
                 if (weight > 0) Pick(LiveField.ODO, t.value, weight, t.line) else null

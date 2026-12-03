@@ -10,7 +10,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,7 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -37,6 +36,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -60,10 +61,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -74,6 +77,7 @@ import com.gaslog.app.GasViewModel
 import com.gaslog.app.LocationHelper
 import com.gaslog.app.LogConfig
 import com.gaslog.app.PhotoUtils
+import com.gaslog.app.R
 import com.gaslog.app.SaveResult
 import com.gaslog.app.Screen
 import com.gaslog.app.Service
@@ -161,23 +165,37 @@ fun GasLogApp(vm: GasViewModel) {
 
 @Composable
 private fun Header(vm: GasViewModel) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp)) {
+            Icon(painterResource(R.drawable.ic_tile), contentDescription = null, modifier = Modifier.padding(8.dp))
+        }
         Column(Modifier.weight(1f)) {
-            Text("⛽ Gas Log", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            vm.config?.title?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted()) }
+            Text("Gas Log", style = MaterialTheme.typography.titleLarge)
+            vm.config?.title?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = muted(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         if (vm.loading && vm.config != null) {
             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
         }
-        TextButton(onClick = { vm.showSettings = true }) { Text("Settings") }
+        IconButton(onClick = { vm.showSettings = true }) {
+            Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
+        }
     }
 }
 
 @Composable
 private fun ScreenTabs(vm: GasViewModel) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Pill("Log", selected = vm.screen == Screen.LOG) { vm.screen = Screen.LOG }
-        Pill("Stats", selected = vm.screen == Screen.STATS) { vm.screen = Screen.STATS }
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+        // Each pill sits in a 48dp touch slot, which already gives 4dp above and below.
+        Row(Modifier.padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Pill("Log", selected = vm.screen == Screen.LOG, modifier = Modifier.weight(1f)) { vm.screen = Screen.LOG }
+            Pill("Stats", selected = vm.screen == Screen.STATS, modifier = Modifier.weight(1f)) { vm.screen = Screen.STATS }
+        }
     }
 }
 
@@ -259,6 +277,7 @@ private fun LogScreen(vm: GasViewModel, cfg: LogConfig) {
     if (done != null) {
         DoneCard(vm, done)
     } else if (cfg.cars.isNotEmpty()) {
+        LiveScanCard(vm)
         PhotoCard(vm)
         FormCard(vm, cfg)
     }
@@ -286,7 +305,7 @@ private fun CarCard(vm: GasViewModel, cfg: LogConfig) {
                 val st = vm.serviceStatus(current, s)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        (if (st.warn) "🔧 " else "") + st.text,
+                        st.text,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = if (st.warn) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (st.warn) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurface,
@@ -335,6 +354,28 @@ private fun LocationPrompt(vm: GasViewModel) {
 }
 
 @Composable
+private fun LiveScanCard(vm: GasViewModel) {
+    Surface(
+        onClick = { vm.openLiveScan() },
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.padding(18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Icon(painterResource(R.drawable.ic_camera), contentDescription = null, modifier = Modifier.size(32.dp))
+            Column {
+                Text("Live scan", style = MaterialTheme.typography.titleLarge)
+                Text("Point the camera at the pump, then the dash.", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+@Composable
 private fun PhotoCard(vm: GasViewModel) {
     val context = LocalContext.current
     var pendingUri by rememberSaveable { mutableStateOf<String?>(null) }
@@ -373,18 +414,9 @@ private fun PhotoCard(vm: GasViewModel) {
         }
     }
 
-    Section("Photos") {
-        Button(
-            onClick = { vm.openLiveScan() },
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-        ) { Text("📷  Live scan — just point the camera", fontWeight = FontWeight.Bold) }
+    Section("Or use photos") {
         Text(
-            "Or add photos and let Gemini read them:",
-            style = MaterialTheme.typography.bodySmall,
-            color = muted(),
-        )
-        Text(
-            "Snap the pump and the dash in any order — one dash photo is enough if it shows Trip A and the odometer.",
+            "Snap the pump and the dash in any order and Gemini reads them — one dash photo is enough if it shows Trip A and the odometer.",
             style = MaterialTheme.typography.bodySmall,
             color = muted(),
         )
@@ -394,8 +426,7 @@ private fun PhotoCard(vm: GasViewModel) {
                     Modifier
                         .weight(1f)
                         .height(110.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)),
+                        .clip(MaterialTheme.shapes.medium),
                 ) {
                     Image(
                         bitmap = photo.thumb.asImageBitmap(),
@@ -408,9 +439,9 @@ private fun PhotoCard(vm: GasViewModel) {
                             .align(Alignment.TopEnd)
                             .padding(4.dp)
                             .size(26.dp)
-                            .clip(RoundedCornerShape(50))
+                            .clip(CircleShape)
                             .background(Color(0x99000000))
-                            .clickable { vm.removePhoto(i) },
+                            .clickable(onClickLabel = "Remove photo ${i + 1}") { vm.removePhoto(i) },
                         contentAlignment = Alignment.Center,
                     ) { Text("×", color = Color.White, fontSize = 16.sp) }
                 }
@@ -421,15 +452,14 @@ private fun PhotoCard(vm: GasViewModel) {
                         Modifier
                             .fillMaxWidth()
                             .height(110.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(MaterialTheme.shapes.medium)
                             .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .border(2.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
                             .clickable { menu = true },
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
+                        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                     ) {
-                        Text("📷", fontSize = 26.sp)
-                        Text(if (vm.photos.isEmpty()) "Add photo" else "Add", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Icon(painterResource(R.drawable.ic_camera), contentDescription = null, tint = muted())
+                        Text(if (vm.photos.isEmpty()) "Add photo" else "Add", style = MaterialTheme.typography.labelLarge)
                     }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text("Take photo") }, onClick = { menu = false; takePhoto() })
@@ -508,20 +538,7 @@ private fun FormCard(vm: GasViewModel, cfg: LogConfig) {
 
         // Also shown here, next to Save: after a live scan the page scrolls down to it.
         vm.readStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = muted()) }
-        vm.checks().forEach { c ->
-            Surface(
-                color = if (c.warn) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.secondaryContainer,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    c.text,
-                    color = if (c.warn) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                )
-            }
-        }
+        vm.checks().forEach { c -> Banner(c.text, warn = c.warn) }
 
         Button(
             onClick = { vm.save() },
@@ -589,8 +606,19 @@ private fun PlaceSuggestions(vm: GasViewModel, places: List<String>) {
 private fun DoneCard(vm: GasViewModel, s: SaveResult) {
     val car: Car? = vm.config?.cars?.firstOrNull { it.name == s.car }
     Section(null) {
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(if (s.queued) "📶" else "✅", fontSize = 40.sp)
+        Column(
+            Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            // Green tick when it's in the sheet, amber while it waits on this phone.
+            Surface(
+                shape = CircleShape,
+                color = if (s.queued) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.size(56.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.padding(14.dp))
+            }
             Text(
                 when {
                     s.queued -> "Saved on this phone. It goes to ${s.car} as soon as you're back online."
@@ -603,23 +631,20 @@ private fun DoneCard(vm: GasViewModel, s: SaveResult) {
             if (mpg != null) {
                 Text(
                     String.format(Locale.US, "%.1f mpg", mpg),
-                    fontSize = 34.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.padding(vertical = 6.dp),
+                    style = MaterialTheme.typography.displaySmall,
                 )
             } else if (vm.partial) {
                 Text(
                     "Partial fill — this tank's mpg will show up with your next full fill-up.",
                     color = muted(),
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(vertical = 6.dp),
                 )
             }
             s.perMile?.let { Text(String.format(Locale.US, "\$%.3f per mile", it), color = muted()) }
         }
-        vm.doneAlert?.let { Banner("📉 $it") }
+        vm.doneAlert?.let { Banner(it) }
         if (car != null) {
-            Service.entries.map { vm.serviceStatus(car, it) }.filter { it.warn }.forEach { Banner("🔧 ${it.text}") }
+            Service.entries.map { vm.serviceStatus(car, it) }.filter { it.warn }.forEach { Banner(it.text) }
         }
         Text(
             "Reset Trip A on the dash before you drive off.",
