@@ -3,6 +3,7 @@
 package com.gaslog.app.ui
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -65,6 +66,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
 import com.gaslog.app.Car
 import com.gaslog.app.FieldState
 import com.gaslog.app.GasViewModel
@@ -87,6 +90,14 @@ fun GasLogApp(vm: GasViewModel) {
     }
     LaunchedEffect(Unit) { vm.locate() }
     val uri = LocalUriHandler.current
+    val scroll = rememberScrollState()
+    // After a live scan: bring the numbers, the checks and Save into view (they're a screen below the top).
+    LaunchedEffect(vm.scanApplied) {
+        if (vm.scanApplied > 0) {
+            delay(150) // let the form lay out with its new numbers first
+            scroll.animateScrollTo(scroll.maxValue)
+        }
+    }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
@@ -94,7 +105,7 @@ fun GasLogApp(vm: GasViewModel) {
                 .fillMaxSize()
                 .systemBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -133,6 +144,8 @@ fun GasLogApp(vm: GasViewModel) {
                 vm.sheetId == null -> SetupCard(vm)
                 cfg == null -> {
                     if (vm.loading) LoadingRow("Opening your sheet…")
+                    // A scan straight from the tile can finish before the sheet has opened.
+                    vm.readStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = muted()) }
                 }
                 vm.screen == Screen.STATS && cfg.cars.isNotEmpty() -> StatsScreen(vm, cfg)
                 else -> LogScreen(vm, cfg)
@@ -335,10 +348,22 @@ private fun PhotoCard(vm: GasViewModel) {
         ActivityResultContracts.PickMultipleVisualMedia(GasViewModel.MAX_PHOTOS),
     ) { uris -> uris.take((GasViewModel.MAX_PHOTOS - vm.photos.size).coerceAtLeast(0)).forEach { vm.addPhoto(it) } }
 
-    fun takePhoto() {
+    fun capture() {
         val uri = PhotoUtils.newCaptureUri(context)
         pendingUri = uri.toString()
-        camera.launch(uri)
+        // No camera app, or one that refuses: say so instead of crashing.
+        runCatching { camera.launch(uri) }
+            .onFailure { vm.message = "Couldn't open the camera app — choose a photo from the gallery instead." }
+    }
+    // Gas Log asks for the camera itself (live scan), and then Android won't open the camera app either until it's allowed.
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) capture()
+        else vm.message = "The camera is off for Gas Log — allow it in Android settings, or choose photos from the gallery."
+    }
+
+    fun takePhoto() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) capture()
+        else cameraPermission.launch(Manifest.permission.CAMERA)
     }
 
     LaunchedEffect(vm.quickPhoto) {
@@ -481,6 +506,8 @@ private fun FormCard(vm: GasViewModel, cfg: LogConfig) {
             Switch(checked = !vm.partial, onCheckedChange = { vm.setPartialFill(!it) })
         }
 
+        // Also shown here, next to Save: after a live scan the page scrolls down to it.
+        vm.readStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = muted()) }
         vm.checks().forEach { c ->
             Surface(
                 color = if (c.warn) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.secondaryContainer,
@@ -518,7 +545,7 @@ private fun FormField(vm: GasViewModel, f: FieldState, label: String, keyboard: 
         Src.PHOTO, Src.LIVE -> photoColor()
         Src.CHECKED -> checkedColor()
         Src.CALC, Src.NEARBY -> calcColor()
-        Src.NONE -> null
+        Src.NONE, Src.TYPED -> null
     }
     val suffix = when (f.src) {
         Src.PHOTO -> " · photo"
@@ -526,7 +553,7 @@ private fun FormField(vm: GasViewModel, f: FieldState, label: String, keyboard: 
         Src.CHECKED -> " · ✓ confirmed"
         Src.CALC -> " · calc"
         Src.NEARBY -> " · nearby"
-        Src.NONE -> ""
+        Src.NONE, Src.TYPED -> ""
     }
     OutlinedTextField(
         value = f.text,

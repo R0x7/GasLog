@@ -14,7 +14,8 @@ import java.io.IOException
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-class PreparedPhoto(val base64: String, val thumb: Bitmap)
+/** [live]: a frame from the live scan rather than a photo you took (the next scan replaces it). */
+class PreparedPhoto(val base64: String, val thumb: Bitmap, val live: Boolean = false)
 
 object PhotoUtils {
     /** A fresh file the camera app can write into. Old shots (over a day) are cleaned up. */
@@ -77,6 +78,6 @@ object PhotoUtils {
         val thumb = if (t < 1f) {
             Bitmap.createScaledBitmap(bmp, (bmp.width * t).roundToInt(), (bmp.height * t).roundToInt(), true)
         } else bmp
-        return PreparedPhoto(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP), thumb)
+        return PreparedPhoto(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP), thumb, live = true)
     }
 }

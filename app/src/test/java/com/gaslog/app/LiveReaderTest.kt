@@ -69,14 +69,18 @@ class LiveReaderTest {
         val votes = LiveVotes()
         val l = line("x")
         val strong = listOf(Pick(LiveField.ODO, 52318.0, 2, l))
-        assertTrue(votes.add(strong).isEmpty())
-        assertEquals(setOf(LiveField.ODO), votes.add(strong))
+        var t = 0L
+        assertTrue(votes.add(strong, t).isEmpty())
+        t += 200; assertTrue(votes.add(strong, t).isEmpty())   // 200 ms apart: still the same glance
+        t += 200; assertEquals(setOf(LiveField.ODO), votes.add(strong, t))
         votes.reject(LiveField.ODO)
-        repeat(5) { votes.add(strong) }
+        repeat(5) { t += 200; votes.add(strong, t) }
         assertNull(votes.locked[LiveField.ODO])
         val other = listOf(Pick(LiveField.ODO, 52319.0, 2, l))
-        votes.add(other)
-        votes.add(other)
+        // The rejected value still counts against the new one until the new one clearly leads.
+        repeat(6) { t += 200; votes.add(other, t) }
+        assertNull(votes.locked[LiveField.ODO])
+        t += 200; votes.add(other, t)
         assertEquals(52319.0, votes.locked[LiveField.ODO]!!, 1e-9)
     }
 
@@ -166,10 +170,13 @@ class LiveReaderTest {
         val hint = LiveHint(lastOdo = 54338.0)
         val full = LiveReader.analyze(miata("054444", at("1067", 1140, 1120, 1510, 1185)), hint)
         assertEquals(106.7, full.value(LiveField.TRIP_A)!!, 1e-9)
-        assertEquals(2, full.first { it.field == LiveField.TRIP_A }.weight)
+        assertEquals(3, full.first { it.field == LiveField.TRIP_A }.weight) // agrees with the odometer in the same frame
         val hidden = LiveReader.analyze(miata("54444", at("106", 1140, 1120, 1420, 1185)), hint)
         assertEquals(54444.0, hidden.value(LiveField.ODO)!!, 1e-9)
         assertEquals(106.0, hidden.value(LiveField.TRIP_A)!!, 1e-9)
+        // The whole miles vouch for the odometer; without its tenths the trip itself stays a weak vote.
+        assertEquals(3, hidden.first { it.field == LiveField.ODO }.weight)
+        assertEquals(1, hidden.first { it.field == LiveField.TRIP_A }.weight)
     }
 
     @Test
@@ -183,5 +190,320 @@ class LiveReaderTest {
     fun rangeInMilesIsNotOdometerOrTrip() {
         val picks = LiveReader.analyze(listOf(line("RANGE"), line("245.0 mi")), LiveHint())
         assertNull(picks.value(LiveField.TRIP_A))
+    }
+
+    /* ── Things that used to lock a wrong number. ── */
+
+    @Test
+    fun tripBOnTwoLinesIsNotTripA() {
+        // The Mazda's "TRIP" with the boxed letter under it, switched to trip B.
+        val picks = LiveReader.analyze(
+            mazda3(at("523.9mile", 465, 1005, 675, 1058)).map { if (it.text == "A") it.copy(text = "B") else it },
+            LiveHint(),
+        )
+        assertNull(picks.value(LiveField.TRIP_A))
+    }
+
+    @Test
+    fun bothTripsShownAtOnceStillReadsTripA() {
+        val picks = LiveReader.analyze(
+            listOf(at("TRIP A", 100, 100, 220, 140), at("140.4", 300, 100, 420, 140), at("TRIP", 100, 180, 180, 220), at("B", 190, 180, 215, 220), at("523.9", 300, 180, 420, 220)),
+            LiveHint(),
+        )
+        assertEquals(140.4, picks.value(LiveField.TRIP_A)!!, 1e-9)
+    }
+
+    @Test
+    fun ratesClocksAndSentencesAreNotTrips() {
+        for (read in listOf("12.5 km/L", "28.4 km/h", "3.4 mi/kWh", "45.5 min")) {
+            assertNull(read, LiveReader.analyze(listOf(line(read)), LiveHint()).value(LiveField.TRIP_A))
+        }
+        val clock = LiveReader.analyze(listOf(line("12:45"), line("TRIP A 44.6 mi"), line("ODO 52051 mi")), LiveHint(lastOdo = 52006.0))
+        assertEquals(44.6, clock.value(LiveField.TRIP_A)!!, 1e-9)
+        // A slash between two distances is a separator, not a rate; a stray "A" beside a dial number is not a label.
+        val both = LiveReader.analyze(listOf(line("52318 mi / 312.4 mi")), LiveHint(lastOdo = 52006.0))
+        assertEquals(52318.0, both.value(LiveField.ODO)!!, 1e-9)
+        assertEquals(312.4, both.value(LiveField.TRIP_A)!!, 1e-9)
+        assertNull(LiveReader.analyze(listOf(at("A", 100, 100, 130, 140), at("60", 150, 100, 220, 140)), LiveHint()).value(LiveField.TRIP_A))
+        val prompt = LiveReader.analyze(
+            listOf(line("WOULD YOU LIKE A RECEIPT?"), line("$ 47.16"), line("8.021"), line("5.879")), LiveHint(),
+        )
+        assertNull(prompt.value(LiveField.TRIP_A))
+        assertEquals(47.16, prompt.value(LiveField.COST)!!, 1e-9)
+    }
+
+    @Test
+    fun labelledTripBeatsAWholeNumberNearTheOdometerChange() {
+        val picks = LiveReader.analyze(
+            listOf(line("314 mi"), line("TRIP A 312.4 mi"), line("ODO 52318 mi")), LiveHint(lastOdo = 52006.0),
+        )
+        assertEquals(312.4, picks.value(LiveField.TRIP_A)!!, 1e-9)
+        assertEquals(3, picks.first { it.field == LiveField.ODO }.weight) // odometer − last fill = Trip A
+    }
+
+    @Test
+    fun cutOffOdometerIsNotReadAndLabelsStuckOnAre() {
+        assertNull(LiveReader.analyze(listOf(line("ODO 5231")), LiveHint(lastOdo = 52006.0)).value(LiveField.ODO))
+        assertEquals(52318.0, LiveReader.analyze(listOf(line("ODO52318")), LiveHint(lastOdo = 52006.0)).value(LiveField.ODO)!!, 1e-9)
+        assertEquals(312.4, LiveReader.analyze(listOf(line("TRIPMETER"), line("312.4")), LiveHint()).value(LiveField.TRIP_A)!!, 1e-9)
+    }
+
+    @Test
+    fun pumpMathBeatsMisplacedLabels() {
+        // Grade names sit closer to the price windows than "PRICE PER GALLON" does; premium was bought.
+        val picks = LiveReader.analyze(
+            listOf(
+                line("THIS SALE"), line("$ 40.10"), line("GALLONS"), line("8.021"),
+                line("4.599"), line("REGULAR"), line("4.799"), line("PLUS"), line("4.999"), line("PREMIUM"),
+            ),
+            LiveHint(),
+        )
+        assertEquals(4.999, picks.value(LiveField.PPG)!!, 1e-9)
+        assertEquals(8.021, picks.value(LiveField.GALLONS)!!, 1e-9)
+        assertEquals(40.10, picks.value(LiveField.COST)!!, 1e-9)
+        // The same pump on a small fill, where gallons could pass for a price.
+        val small = LiveReader.analyze(
+            listOf(
+                line("THIS SALE"), line("$ 15.04"), line("GALLONS"), line("3.009"),
+                line("4.599"), line("REGULAR"), line("4.799"), line("PLUS"), line("4.999"), line("PREMIUM"),
+            ),
+            LiveHint(),
+        )
+        assertEquals(4.999, small.value(LiveField.PPG)!!, 1e-9)
+        assertEquals(3.009, small.value(LiveField.GALLONS)!!, 1e-9)
+    }
+
+    @Test
+    fun priceEndsInNineSoASmallFillIsNotSwapped() {
+        val picks = LiveReader.analyze(listOf(line("19.78"), line("4.300"), line("4.599")), LiveHint(lastPpg = 4.199))
+        assertEquals(4.599, picks.value(LiveField.PPG)!!, 1e-9)
+        assertEquals(4.3, picks.value(LiveField.GALLONS)!!, 1e-9)
+        // Where prices don't end in 9 (last time's didn't), last time's price still decides.
+        val other = LiveReader.analyze(listOf(line("36.61"), line("8.029"), line("4.560")), LiveHint(lastPpg = 4.5))
+        assertEquals(4.56, other.value(LiveField.PPG)!!, 1e-9)
+    }
+
+    @Test
+    fun cutOffGallonsAndLabelsARowOffDoNotSwapPriceAndGallons() {
+        // "7.90" is 7.909 with its last digit missed: it must not become a price of 7.90 9/10.
+        val cut = LiveReader.analyze(listOf(line("THIS SALE $ 45.79"), line("GALLONS 7.90"), line("PRICE PER GALLON 5.789")), LiveHint())
+        assertEquals(5.789, cut.value(LiveField.PPG)!!, 1e-9)
+        val bare = LiveReader.analyze(listOf(line("45.79"), line("7.90"), line("5.789")), LiveHint())
+        assertTrue(bare.none { it.field == LiveField.PPG && it.value > 7.0 })
+        // Labels printed under the windows, so each number takes the label of the row above it.
+        val off = LiveReader.analyze(
+            listOf(line("$ 13.05"), line("THIS SALE"), line("3.321"), line("GALLONS"), line("3.929"), line("PRICE PER GALLON")), LiveHint(),
+        )
+        assertEquals(3.929, off.value(LiveField.PPG)!!, 1e-9)
+        assertEquals(3.321, off.value(LiveField.GALLONS)!!, 1e-9)
+    }
+
+    @Test
+    fun mathThatIsOnlyCloseIsAWeakVote() {
+        // 47.18 for 47.16 (6 read as 8): close enough to be this sale, not close enough to trust in two frames.
+        val picks = LiveReader.analyze(
+            listOf(line("TOTAL SALE"), line("$ 47.18"), line("GALLONS"), line("8.021"), line("PRICE PER GALLON"), line("5.879")),
+            LiveHint(),
+        )
+        assertTrue(picks.isNotEmpty() && picks.all { it.weight == 1 })
+    }
+
+    @Test
+    fun priceWithNineTenthsPrintedBesideIt() {
+        val picks = LiveReader.analyze(
+            listOf(line("THIS SALE $ 36.89"), line("GALLONS 8.021"), line("PRICE PER GALLON 4.59 9/10")), LiveHint(),
+        )
+        assertEquals(4.599, picks.value(LiveField.PPG)!!, 1e-9)
+        assertEquals(2, picks.first { it.field == LiveField.PPG }.weight)
+        // A two-decimal price that fits as it stands is left alone.
+        val exact = LiveReader.analyze(listOf(line("THIS SALE $ 7.00"), line("GALLONS 2.000"), line("PRICE PER GALLON 3.50")), LiveHint())
+        assertEquals(3.5, exact.value(LiveField.PPG)!!, 1e-9)
+        assertEquals(2, exact.first { it.field == LiveField.PPG }.weight)
+        // With the total a digit off, the set is only close: still 4.599, as a weak vote.
+        val close = LiveReader.analyze(
+            listOf(line("THIS SALE $ 36.91"), line("GALLONS 8.021"), line("PRICE PER GALLON 4.59 9/10")), LiveHint(),
+        )
+        assertEquals(4.599, close.value(LiveField.PPG)!!, 1e-9)
+        assertEquals(1, close.first { it.field == LiveField.PPG }.weight)
+    }
+
+    @Test
+    fun pumpWithItsDecimalPointsLost() {
+        val picks = LiveReader.analyze(
+            listOf(line("THIS SALE $ 4716"), line("GALLONS 8021"), line("PRICE PER GALLON 5879")), LiveHint(),
+        )
+        assertEquals(5.879, picks.value(LiveField.PPG)!!, 1e-9)
+        assertEquals(8.021, picks.value(LiveField.GALLONS)!!, 1e-9)
+        assertEquals(47.16, picks.value(LiveField.COST)!!, 1e-9)
+        assertTrue(picks.all { it.weight == 1 })
+        // The same guess is not made for numbers that don't carry the label: a phone number, a dash.
+        val sticker = LiveReader.analyze(listOf(line("$ 12.34"), line("5.879"), line("HELP 1-800-555-2099")), LiveHint())
+        assertNull(sticker.value(LiveField.PPG))
+        assertTrue(LiveReader.analyze(listOf(line("52318"), line("31.2"), line("1067"), line("3329")), LiveHint()).none { it.field.pump })
+    }
+
+    @Test
+    fun octaneOnlyWhenOneGradeIsInView() {
+        assertEquals(87.0, LiveReader.analyze(listOf(line("REGULAR 87")), LiveHint()).value(LiveField.OCTANE)!!, 1e-9)
+        assertNull(LiveReader.analyze(listOf(line("REGULAR 87"), line("PLUS 89"), line("PREMIUM 93")), LiveHint()).value(LiveField.OCTANE))
+    }
+
+    @Test
+    fun phoneHeldSidewaysStillReads() {
+        // The tenths drum read as its own line: a layout that only makes sense the right way up.
+        val upright = miata(")54444", at("106", 1140, 1120, 1420, 1185), at("7", 1445, 1120, 1510, 1185))
+        // What the camera hands over when the text runs down the screen, up the screen, or upside down:
+        // each box turned about the origin, and the direction from a line's first corner to its second.
+        val turnedOnScreen = listOf<Triple<(OcrLine) -> OcrLine, Float, Float>>(
+            Triple({ l -> OcrLine(l.text, -l.bottom, l.left, -l.top, l.right) }, 0f, 1f),
+            Triple({ l -> OcrLine(l.text, l.top, -l.right, l.bottom, -l.left) }, 0f, -1f),
+            Triple({ l -> OcrLine(l.text, -l.right, -l.bottom, -l.left, -l.top) }, -1f, 0f),
+        )
+        for ((turn, dx, dy) in turnedOnScreen) {
+            val seen = upright.map(turn)
+            val q = quarterTurn(dx, dy)
+            val picks = LiveReader.analyze(seen.map { it.turned(q) }, LiveHint())
+            assertEquals(54444.0, picks.value(LiveField.ODO)!!, 1e-9)
+            assertEquals(106.7, picks.value(LiveField.TRIP_A)!!, 1e-9)
+            // …and the pick's box, turned back, is where the two drums sit on screen.
+            val box = picks.first { it.field == LiveField.TRIP_A }.line.turned(4 - q)
+            val drums = seen.filter { it.text == "106" || it.text == "7" }
+            assertEquals(drums.minOf { it.left }, box.left, 1e-3f)
+            assertEquals(drums.maxOf { it.bottom }, box.bottom, 1e-3f)
+            // Turned the wrong way round, the dash doesn't read.
+            assertNull(LiveReader.analyze(seen.map { it.turned(q + 2) }, LiveHint()).value(LiveField.TRIP_A))
+        }
+        assertEquals(0, quarterTurn(5f, 1f))
+    }
+
+    /* ── Locking across frames. ── */
+
+    private fun pump(total: String, gal: String, ppg: String): List<OcrLine> {
+        y = 0f
+        return listOf(line("TOTAL SALE"), line("$ $total"), line("GALLONS"), line(gal), line("PRICE PER GALLON"), line(ppg))
+    }
+
+    /** Feeds frames 150 ms apart through the reader and the votes, like the scanner does. */
+    private class Sim(val lastOdo: Double? = null) {
+        val votes = LiveVotes()
+        var t = 0L
+        fun frame(lines: List<OcrLine>) = picks(LiveReader.analyze(lines, LiveHint(lastOdo, null, votes.locked[LiveField.ODO])))
+        fun picks(picks: List<Pick>): Set<LiveField> {
+            t += 150
+            return votes.add(picks, t)
+        }
+    }
+
+    @Test
+    fun pumpLocksAsOneSetAndFollowsTheDisplay() {
+        val s = Sim()
+        // Still pumping: every frame multiplies out, no two agree, nothing locks.
+        for (g in listOf("10.001", "10.002", "10.003", "10.004")) s.frame(pump(String.format("%.2f", 3.999 * g.toDouble()), g, "3.999"))
+        assertTrue(s.votes.locked.isEmpty())
+        // Paused, then topped off: the locked set moves on with the display, all three together.
+        repeat(6) { s.frame(pump("20.00", "5.716", "3.499")) }
+        assertEquals(mapOf(LiveField.PPG to 3.499, LiveField.GALLONS to 5.716, LiveField.COST to 20.0), s.votes.locked)
+        repeat(6) { s.frame(pump("38.17", "10.909", "3.499")) }
+        assertEquals(mapOf(LiveField.PPG to 3.499, LiveField.GALLONS to 10.909, LiveField.COST to 38.17), s.votes.locked)
+        // The next pump over, caught on the way to the car, is not this sale going further.
+        repeat(6) { s.frame(pump("73.49", "12.500", "5.879")) }
+        assertEquals(10.909, s.votes.locked[LiveField.GALLONS]!!, 1e-9)
+        // Nor is a last digit read differently: the lock only moves on when gallons AND total have gone up.
+        repeat(6) { s.frame(pump("38.17", "10.910", "3.499")) }
+        assertEquals(10.909, s.votes.locked[LiveField.GALLONS]!!, 1e-9)
+        // Tapping one of them drops all three (they were read as a set), and the tapped number stays out —
+        // also when glare hides the total and the other two are read by their labels alone.
+        s.votes.reject(LiveField.GALLONS)
+        assertTrue(s.votes.locked.isEmpty())
+        repeat(4) {
+            s.frame(pump("38.17", "10.909", "3.499"))
+            s.frame(pump("38.17", "10.909", "3.499"))
+            y = 0f
+            s.frame(listOf(line("GALLONS"), line("10.909"), line("PRICE PER GALLON"), line("3.499")))
+        }
+        assertNull(s.votes.locked[LiveField.GALLONS])
+    }
+
+    @Test
+    fun lockedNumberIsNotReplacedByALaterReadNoStronger() {
+        val s = Sim()
+        val l = line("x")
+        repeat(5) { s.picks(listOf(Pick(LiveField.GALLONS, 9.5, 1, l))) }
+        repeat(30) { s.picks(listOf(Pick(LiveField.GALLONS, 9.508, 1, l))) } // a steady misread, long after
+        assertEquals(9.5, s.votes.locked[LiveField.GALLONS]!!, 1e-9)
+    }
+
+    @Test
+    fun oldSightingsExpire() {
+        val s = Sim()
+        val l = line("x")
+        s.picks(listOf(Pick(LiveField.ODO, 52318.0, 2, l)))
+        repeat(24) { s.picks(emptyList()) } // 3.6 s of other things
+        s.picks(listOf(Pick(LiveField.ODO, 52318.0, 2, l)))
+        assertTrue(s.votes.locked.isEmpty())
+    }
+
+    @Test
+    fun provedSetReplacesNumbersLockedByLabelAlone() {
+        val s = Sim()
+        repeat(5) { y = 0f; s.frame(listOf(line("GALLONS"), line("8.021"), line("PRICE PER GALLON"), line("5.819"))) }
+        assertEquals(5.819, s.votes.locked[LiveField.PPG]!!, 1e-9) // 7 read as 1, nothing to check it against
+        repeat(5) { s.frame(pump("47.16", "8.021", "5.879")) }
+        assertEquals(mapOf(LiveField.PPG to 5.879, LiveField.GALLONS to 8.021, LiveField.COST to 47.16), s.votes.locked)
+    }
+
+    @Test
+    fun twoReadingsThatKeepSwappingDoNotLock() {
+        val s = Sim()
+        val l = line("x")
+        for (v in listOf(52318.0, 52818.0, 52318.0, 52818.0, 52318.0, 52818.0)) s.picks(listOf(Pick(LiveField.ODO, v, 2, l)))
+        assertTrue(s.votes.locked.isEmpty())
+        repeat(8) { s.picks(listOf(Pick(LiveField.ODO, 52318.0, 2, l))) }
+        assertEquals(52318.0, s.votes.locked[LiveField.ODO]!!, 1e-9)
+    }
+
+    @Test
+    fun tripLockedWithoutTenthsTakesThemWhenTheyShow() {
+        val odo = at("054444", 1115, 735, 1500, 795)
+        val whole = listOf(odo, at("106", 1140, 1120, 1420, 1185))
+        val full = listOf(odo, at("1067", 1140, 1120, 1510, 1185))
+        val mixed = Sim(lastOdo = 54338.0)
+        for (f in listOf(whole, full, whole, whole)) mixed.frame(f)
+        assertEquals(106.7, mixed.votes.locked[LiveField.TRIP_A]!!, 1e-9)
+        val late = Sim(lastOdo = 54338.0)
+        repeat(5) { late.frame(whole) }
+        assertEquals(106.0, late.votes.locked[LiveField.TRIP_A]!!, 1e-9)
+        repeat(4) { late.frame(full) }
+        assertEquals(106.7, late.votes.locked[LiveField.TRIP_A]!!, 1e-9)
+        // The tenths count as completing the lock even on evidence no stronger than the lock's own.
+        val weak = Sim()
+        val l = line("x")
+        repeat(5) { weak.picks(listOf(Pick(LiveField.TRIP_A, 106.0, 1, l, partial = true))) }
+        assertEquals(106.0, weak.votes.locked[LiveField.TRIP_A]!!, 1e-9)
+        repeat(4) { weak.picks(listOf(Pick(LiveField.TRIP_A, 106.7, 1, l))) }
+        assertEquals(106.7, weak.votes.locked[LiveField.TRIP_A]!!, 1e-9)
+    }
+
+    @Test
+    fun wrongOdometerIsReplacedOnceTripAgreesWithTheRightOne() {
+        val s = Sim(lastOdo = 52006.0)
+        repeat(4) { y = 0f; s.frame(listOf(line("ODO 52,818 mi"), line("312.4"))) }
+        assertEquals(52818.0, s.votes.locked[LiveField.ODO]!!, 1e-9)
+        repeat(6) { y = 0f; s.frame(listOf(line("ODO 52,318 mi"), line("312.4"))) }
+        assertEquals(52318.0, s.votes.locked[LiveField.ODO]!!, 1e-9)
+        assertEquals(312.4, s.votes.locked[LiveField.TRIP_A]!!, 1e-9)
+    }
+
+    @Test
+    fun rejectStartsAgainFromFreshFrames() {
+        val s = Sim()
+        val l = line("x")
+        val a = listOf(Pick(LiveField.ODO, 52318.0, 2, l))
+        val b = listOf(Pick(LiveField.ODO, 52818.0, 2, l))
+        for (f in listOf(a, a, a, a, b, b, b, b, b, b)) s.picks(f)
+        assertEquals(52318.0, s.votes.locked[LiveField.ODO]!!, 1e-9) // the other reading leads now, but is no stronger
+        s.votes.reject(LiveField.ODO)
+        s.picks(emptyList()) // camera already pointed elsewhere: what was seen before the tap doesn't count
+        assertTrue(s.votes.locked.isEmpty())
     }
 }

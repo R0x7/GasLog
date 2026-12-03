@@ -6,6 +6,7 @@ import android.net.Network
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -20,8 +21,11 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
 
-/** CHECKED: two reads agreed, or the numbers check each other out; never read again. */
-enum class Src { NONE, PHOTO, LIVE, CHECKED, CALC, NEARBY }
+/**
+ * CHECKED: two reads agreed, or the numbers check each other out; a photo doesn't change it.
+ * TYPED: you typed it; a live scan doesn't change it.
+ */
+enum class Src { NONE, TYPED, PHOTO, LIVE, CHECKED, CALC, NEARBY }
 
 enum class Screen { LOG, STATS }
 
@@ -109,6 +113,14 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
     /** The full-screen live camera scan is open. */
     var liveScan by mutableStateOf(false)
         private set
+    /** Goes up each time a live scan lands in the form, so the screen can scroll to the numbers and Save. */
+    var scanApplied by mutableStateOf(0)
+        private set
+    /** Live-scanned numbers the photo read differently ("gallons 8.024"); a warning above Save until you edit them. */
+    private val disputed = mutableStateMapOf<FieldState, String>()
+    /** Changes when the form is cleared: a photo read that comes back after that is for an entry that's gone. */
+    private var formId = 0
+    private var readAgain = false
     /** Whether the tile / widget / shortcut open the live scan (else the camera app). */
     var quickLive by mutableStateOf(prefs.quickLive)
         private set
@@ -158,6 +170,11 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
         if (loading) return
         launchLoading {
             config = sheets { GasSheet.load(it, id) }
+            // Numbers scanned before the sheet opened (straight from the tile) can be checked against it now.
+            if (coreFields.any { it.src == Src.LIVE || it.src == Src.PHOTO }) {
+                confirmByMath()
+                fillGaps()
+            }
             flushQueue()
         }
     }
@@ -264,7 +281,11 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val list = photos.map { it.base64 }
-        if (list.isEmpty() || reading) return
+        if (list.isEmpty()) return
+        if (reading) {
+            readAgain = true // a scan finished while the last one's frames were still being read
+            return
+        }
         if (coreFields.all { it.src == Src.CHECKED }) {
             readStatus = "All numbers are already confirmed ✓"
             return
@@ -272,44 +293,62 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             reading = true
             readStatus = if (coreFields.any { it.src == Src.LIVE }) "Double-checking with the photo…" else "Reading the numbers…"
+            val form = formId
             try {
                 val r = withContext(Dispatchers.IO) { GeminiClient.read(key, list, previousOdo()) }
-                val off = applyReading(r, onlyEmpty)
+                if (form != formId) return@launch
+                applyReading(r, onlyEmpty)
                 val ok = coreFields.count { it.src == Src.CHECKED }
                 readStatus = when {
-                    off.isNotEmpty() -> "⚠️ The photo shows ${off.joinToString()} — different from the live scan. Check those."
+                    disputed.isNotEmpty() -> "⚠️ The photo shows ${disputed.values.joinToString()} — different from the live scan. Check those."
                     r.notes.isNotBlank() -> "⚠️ ${r.notes}"
                     ok == coreFields.size -> "All numbers confirmed ✓"
                     else -> "Done — $ok of ${coreFields.size} confirmed, check the rest below."
                 }
             } catch (e: Exception) {
-                readStatus = if (Connectivity.isNetworkError(e)) {
+                if (form == formId) readStatus = if (Connectivity.isNetworkError(e)) {
                     "No connection, so the photos can't be read right now. Type the numbers in — the fill-up will be sent when you're back online."
                 } else friendly(e)
             } finally {
                 reading = false
+                if (readAgain) {
+                    readAgain = false
+                    readPhotos(onlyEmpty = true)
+                }
             }
         }
     }
 
     /**
      * Puts Gemini's reading in the form. Confirmed numbers are left alone. A live-scanned number the photo
-     * agrees with becomes confirmed; one it disagrees with is kept and returned ("gallons 8.024") to check.
+     * agrees with becomes confirmed; one it disagrees with is kept and noted in [disputed] ("gallons 8.024").
      */
-    private fun applyReading(r: Reading, onlyEmpty: Boolean = false): List<String> {
-        val off = mutableListOf<String>()
+    private fun applyReading(r: Reading, onlyEmpty: Boolean = false) {
+        disputed.clear()
         fun put(f: FieldState, value: Double?, decimals: Int, name: String) {
             if (value == null || f.src == Src.CHECKED) return
             val text = String.format(Locale.US, "%.${decimals}f", value)
             when {
                 f.src == Src.LIVE && f.text == text -> f.src = Src.CHECKED
-                f.src == Src.LIVE -> off += "$name $text"
+                f.src == Src.LIVE -> disputed[f] = "$name $text"
                 !onlyEmpty || f.text.isBlank() || f.src == Src.CALC -> setNum(f, value, decimals, Src.PHOTO)
             }
         }
         put(ppg, r.ppg, 3, "\$/gal")
         put(gallons, r.gallons, 3, "gallons")
         put(cost, r.cost, 2, "cost")
+        // The pump math settles a dispute. Live numbers that multiply out stand; failing that, if the photo's
+        // multiply out to the cent, they're the right ones. (Odometer and Trip A only agree to a few miles: a
+        // disputed one keeps its warning.)
+        val pump = listOf(Triple(ppg, r.ppg, 3), Triple(gallons, r.gallons, 3), Triple(cost, r.cost, 2))
+        confirmByMath()
+        pump.forEach { (f, _, _) -> if (f.src == Src.CHECKED) disputed.remove(f) }
+        if (pump.any { it.first in disputed }) {
+            val (p, g, c) = pump.map { (f, photo, _) -> if (f in disputed) photo else GasSheet.num(f.text) }
+            if (p != null && g != null && c != null && abs(p * g - c) <= 0.006) {
+                pump.forEach { (f, photo, decimals) -> if (disputed.remove(f) != null) setNum(f, photo!!, decimals, Src.PHOTO) }
+            }
+        }
         put(odo, r.odo, 0, "odometer")
         put(tripA, tripFix(r.tripA, r.odo ?: GasSheet.num(odo.text)), 1, "Trip A")
         put(octane, r.octane, 0, "octane")
@@ -321,7 +360,6 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
         }
         confirmByMath()
         fillGaps()
-        return off
     }
 
     private val coreFields get() = listOf(ppg, gallons, cost, odo, tripA)
@@ -353,6 +391,8 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Fill gaps from what we know; these are marked "calc" so you can tell. */
     private fun fillGaps() {
+        // Start over: a calculated value mustn't outlive the numbers it came from (a re-scan, a corrected read).
+        allFields.forEach { if (it.src == Src.CALC) { it.text = ""; it.src = Src.NONE } }
         val v = values()
         val last = previousOdo()
         if (v.tripA == null && v.odo != null && last != null && v.odo > last) setNum(tripA, v.odo - last, 1, Src.CALC)
@@ -384,30 +424,84 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     /**
-     * Puts the live-scanned numbers in the form. [snapshots] (frames grabbed while scanning) become photos,
-     * and Gemini reads those frames to double-check what isn't confirmed yet and fill the gaps.
+     * Puts the live-scanned numbers in the form. Gemini then double-checks what the math couldn't confirm and
+     * fills the gaps, from photos of the scan: the frame each number locked on ([snapshots]) and the frame
+     * [inView] at the end, if any.
      */
-    fun applyLive(values: Map<LiveField, Double>, snapshots: List<android.graphics.Bitmap>) {
+    fun applyLive(values: Map<LiveField, Double>, snapshots: Map<LiveField, android.graphics.Bitmap>, inView: android.graphics.Bitmap?) {
+        if (!liveScan) return // Done tapped just as the scan was finishing by itself
         liveScan = false
+        // A scan whose own numbers check each other out may replace confirmed ones (a re-scan after topping off).
+        val p = values[LiveField.PPG]
+        val g = values[LiveField.GALLONS]
+        val c = values[LiveField.COST]
+        val pumpSure = p != null && g != null && c != null && abs(p * g - c) <= 0.006
+        val o = values[LiveField.ODO]
+        val t = values[LiveField.TRIP_A]
+        val last = previousOdo()
+        val dashSure = o != null && t != null && last != null && o > last && abs(o - last - t) <= 3
+        val kept = mutableListOf<String>()
         for ((f, v) in values) {
             val field = fieldFor(f)
-            if (field.src != Src.CHECKED) setNum(field, v, f.decimals, Src.LIVE)
+            val text = String.format(Locale.US, "%.${f.decimals}f", v)
+            disputed.remove(field) // read again: the photo's objection was to the old read
+            when {
+                // The same number again ("36.9" typed for 36.90 too): read from a photo before, that's two reads that agree.
+                GasSheet.num(field.text) == GasSheet.num(text) -> {
+                    field.text = text
+                    if (field.src == Src.PHOTO) field.src = Src.CHECKED else if (field.src != Src.CHECKED) field.src = Src.LIVE
+                }
+                // What you typed stays; so does a confirmed number that a weaker read disagrees with.
+                field.src == Src.TYPED || (field.src == Src.CHECKED && !(if (f.pump) pumpSure else dashSure)) ->
+                    kept += "${f.title} ${field.text}"
+                else -> setNum(field, v, f.decimals, Src.LIVE)
+            }
         }
         confirmByMath()
         fillGaps()
         val got = values.size
-        readStatus = if (got == 0) null else "Scanned $got number${if (got == 1) "" else "s"} live — check them below."
-        if (snapshots.isEmpty()) return
+        readStatus = listOfNotNull(
+            when {
+                got == 0 -> null
+                coreFields.all { it.src == Src.CHECKED } -> "Scanned live — all ${coreFields.size} numbers check out ✓"
+                config == null -> "Scanned $got number${if (got == 1) "" else "s"} live — they'll be checked when your sheet opens."
+                else -> "Scanned $got number${if (got == 1) "" else "s"} live — check them below."
+            },
+            if (kept.isEmpty()) null else "Kept ${kept.joinToString()} — typed, or already confirmed.",
+        ).joinToString(" ").ifEmpty { null }
+        scanApplied++
+
+        // Only frames that can still help: where an unconfirmed number was read, and the one in view if a number is missing.
+        val frames = buildList {
+            if (inView != null && coreFields.any { it.text.isBlank() || it.src == Src.CALC }) add(inView)
+            // One frame per side (pump, dash) that still has an unconfirmed number.
+            val live = snapshots.filter { (f, _) -> fieldFor(f).let { it.src == Src.LIVE && it in coreFields } }
+            addAll(live.entries.groupBy { it.key.pump }.values.map { it.last().value })
+            // While Gemini is at it, the pump frame also tells it the station.
+            if (isNotEmpty() && place.text.isBlank()) {
+                listOf(LiveField.PPG, LiveField.GALLONS, LiveField.COST).firstNotNullOfOrNull { snapshots[it] }?.let { add(it) }
+            }
+        }.distinct()
+        // A re-scan replaces the last scan's frames — unless one still shows an unconfirmed number this scan didn't read.
+        val read = values.keys.map(::fieldFor)
+        if (coreFields.none { it.src == Src.LIVE && it !in read }) photos.removeAll { it.live }
+        if (frames.isEmpty()) return
+        // Frames kept from an earlier scan make way, oldest first.
+        while (photos.size + frames.size > MAX_PHOTOS) photos.remove(photos.firstOrNull { it.live } ?: break)
+        val form = formId
         viewModelScope.launch {
             val room = (MAX_PHOTOS - photos.size).coerceAtLeast(0)
             val prepared = runCatching {
-                withContext(Dispatchers.Default) { snapshots.take(room).map { PhotoUtils.fromBitmap(it) } }
+                withContext(Dispatchers.Default) { frames.take(room).map { PhotoUtils.fromBitmap(it) } }
             }.getOrDefault(emptyList())
+            if (prepared.isEmpty() || form != formId) return@launch
             photos += prepared
-            val unconfirmed = coreFields.any { it.src != Src.CHECKED }
-            if (unconfirmed && prepared.isNotEmpty() && prefs.geminiKey.isNotBlank() &&
-                Connectivity.isOnline(getApplication<Application>())
-            ) readPhotos(onlyEmpty = true)
+            when {
+                prefs.geminiKey.isBlank() -> if (got == 0) readStatus = "Photo kept — add a Gemini key to have it read."
+                !Connectivity.isOnline(getApplication<Application>()) ->
+                    readStatus = listOfNotNull(readStatus, "No connection, so the photo of the scan can't be read now.").joinToString(" ")
+                else -> readPhotos(onlyEmpty = true)
+            }
         }
     }
 
@@ -477,7 +571,8 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
 
     fun edit(f: FieldState, text: String) {
         f.text = text
-        f.src = Src.NONE
+        f.src = if (text.isBlank()) Src.NONE else Src.TYPED
+        disputed.remove(f)
         saveArmed = false
         saveStatus = null
     }
@@ -529,6 +624,8 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
             out += Check(off, "≈ ${String.format(Locale.US, "%.1f", mpg)} mpg" + if (off) " — looks off" else "")
             if (!off) Stats.mpgDrop(mpg, usualMpg())?.let { out += Check(true, it) }
         }
+        disputed.values.forEach { out += Check(true, "The photo reads $it — different from the live scan. Check that number.") }
+        if (reading && coreFields.any { it.src == Src.LIVE }) out += Check(true, "Still double-checking the scan with the photo…")
         val missing = buildList {
             if (v.odo == null) add("odometer")
             if (v.gallons == null) add("gallons")
@@ -705,6 +802,8 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearForm() {
+        formId++
+        disputed.clear()
         photos.clear()
         allFields.forEach { it.text = ""; it.src = Src.NONE }
         partial = false
@@ -783,8 +882,10 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
     /** From the Quick Settings tile / widget / shortcut: go to a fresh entry and open the camera. */
     fun requestQuickPhoto() {
         screen = Screen.LOG
+        showSettings = false // its dialog would sit on top of the camera
         if (saved != null || editingRow != null) newEntry()
-        if (quickLive) liveScan = true else quickPhoto = true
+        // With no sheet connected yet, a scan would have nowhere to go: setup comes first.
+        if (!quickLive) quickPhoto = true else if (sheetId != null) liveScan = true
     }
 
     fun consumeQuickPhoto() {
