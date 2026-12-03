@@ -27,6 +27,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -97,7 +99,7 @@ fun StatsScreen(vm: GasViewModel, cfg: LogConfig) {
         Service.entries.forEach { s ->
             val status = vm.serviceStatus(car, s)
             Text(
-                (if (status.warn) "🔧 " else "") + status.text,
+                status.text,
                 fontWeight = if (status.warn) FontWeight.SemiBold else FontWeight.Normal,
             )
         }
@@ -107,7 +109,7 @@ fun StatsScreen(vm: GasViewModel, cfg: LogConfig) {
 
 @Composable
 private fun StatTile(label: String, value: String, sub: String, modifier: Modifier) {
-    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp), modifier = modifier) {
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium, modifier = modifier) {
         Column(Modifier.padding(12.dp)) {
             Text(label, style = MaterialTheme.typography.labelMedium, color = muted())
             Text(value, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -170,7 +172,14 @@ private fun MpgChart(tanks: List<Tank>, usual: Double?) {
         }
         val path = Path()
         tanks.forEachIndexed { i, t -> if (i == 0) path.moveTo(x(i), y(t.mpg)) else path.lineTo(x(i), y(t.mpg)) }
-        drawPath(path, line, style = Stroke(width = 2.dp.toPx()))
+        val area = Path().apply {
+            addPath(path)
+            lineTo(x(tanks.lastIndex), pad + h)
+            lineTo(x(0), pad + h)
+            close()
+        }
+        drawPath(area, line.copy(alpha = 0.12f))
+        drawPath(path, line, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
 
         val p = Offset(x(sel.coerceIn(tanks.indices)), y(picked.mpg))
         drawLine(grid, Offset(p.x, pad), Offset(p.x, pad + h), strokeWidth = 1.dp.toPx())
