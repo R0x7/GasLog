@@ -41,6 +41,7 @@ object LocationHelper {
 
         val recent = providers.mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
             .maxByOrNull { it.time }
+            ?.takeIf { System.currentTimeMillis() - it.time < 10 * 60_000L } // older: we may be somewhere else by now
         if (recent != null && System.currentTimeMillis() - recent.time < 2 * 60_000L) return recent
 
         val provider = providers.firstOrNull() ?: return recent

@@ -57,8 +57,15 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var hasKey by mutableStateOf(prefs.geminiKey.isNotBlank())
         private set
-    var config by mutableStateOf<LogConfig?>(null)
-        private set
+    private var configState by mutableStateOf<LogConfig?>(null)
+    var config: LogConfig?
+        get() = configState
+        private set(value) {
+            configState = value
+            if (value != null) loadedAt = System.currentTimeMillis()
+        }
+    /** When the sheet last loaded OK, or a reload on coming back was last tried. */
+    private var loadedAt = 0L
     var carName by mutableStateOf(prefs.lastCar)
         private set
     var screen by mutableStateOf(Screen.LOG)
@@ -116,7 +123,9 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
     /** Photos in any order; Gemini works out which is the pump and which the dash. */
     val photos = mutableStateListOf<PreparedPhoto>()
 
-    val date = FieldState(today())
+    /** The date the app put in the form itself; a date the user typed no longer equals it. */
+    private var autoDate = today()
+    val date = FieldState(autoDate)
     val odo = FieldState()
     val tripA = FieldState()
     val place = FieldState()
@@ -450,13 +459,18 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
         val ctx = getApplication<Application>()
         if (!LocationHelper.hasPermission(ctx)) return
         viewModelScope.launch {
-            val loc = runCatching { LocationHelper.current(ctx) }.getOrNull() ?: return@launch
-            here = loc
+            here = runCatching { LocationHelper.current(ctx) }.getOrNull() // null too: no stale position
+            val loc = here ?: return@launch
             if (loc.hasAccuracy() && loc.accuracy > 250f) return@launch
-            val spot = stations.nearest(loc.latitude, loc.longitude) ?: return@launch
-            if (editingRow == null && (place.text.isBlank() || place.src == Src.PHOTO)) {
+            if (editingRow != null || saved != null) return@launch
+            val spot = stations.nearest(loc.latitude, loc.longitude)
+            if (spot != null && (place.text.isBlank() || place.src == Src.PHOTO || place.src == Src.NEARBY)) {
                 place.text = spot.place
                 place.src = Src.NEARBY
+            } else if (spot == null && place.src == Src.NEARBY) {
+                // We've moved away from the station that was pre-filled.
+                place.text = ""
+                place.src = Src.NONE
             }
         }
     }
@@ -692,13 +706,34 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelEdit() {
         clearForm()
-        date.text = today()
+        resetDate()
         locate()
+    }
+
+    private fun resetDate() {
+        autoDate = today()
+        date.text = autoDate
+    }
+
+    /**
+     * The app came back to the front (MainActivity.onResume), maybe days later in the same process:
+     * an untouched form gets today's date, and the position is looked up again.
+     */
+    fun onForeground() {
+        val newDay = editingRow == null && saved == null && date.text == autoDate && autoDate != today()
+        if (newDay) resetDate()
+        locate()
+        // Not on every resume: that also fires after the camera, the photo picker and every permission dialog.
+        val now = System.currentTimeMillis()
+        if (newDay || (config != null && now - loadedAt > 10 * 60_000L)) {
+            loadedAt = now // even if it fails: offline, don't retry (and show the error again) on every resume
+            refresh()
+        }
     }
 
     fun newEntry() {
         clearForm()
-        date.text = today()
+        resetDate()
         saved = null
         refresh()
         locate()

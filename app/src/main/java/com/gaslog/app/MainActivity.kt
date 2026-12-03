@@ -29,6 +29,11 @@ class MainActivity : ComponentActivity() {
         handle(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        vm.onForeground()
+    }
+
     private fun handle(intent: Intent?) {
         if (intent?.action == ACTION_QUICK_LOG) vm.requestQuickPhoto()
     }

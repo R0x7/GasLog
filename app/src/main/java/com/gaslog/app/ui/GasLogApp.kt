@@ -89,7 +89,6 @@ fun GasLogApp(vm: GasViewModel) {
     LaunchedEffect(vm.sheetId) {
         if (vm.sheetId != null && vm.config == null) vm.refresh()
     }
-    LaunchedEffect(Unit) { vm.locate() }
     val uri = LocalUriHandler.current
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
