@@ -26,6 +26,16 @@ class ServiceRowTest {
     }
 
     @Test
+    fun cabinAirFilterColumnIsNotTheEngineAirFilter() {
+        val header = List(9) { "x" } + listOf("Cabin Air Filter", "Mileage", "Air Filter", "Mileage", "Brake pads")
+        val cols = GasSheet.serviceColumns(header)
+        assertEquals(10 to 11, cols[Service.CABIN_FILTER])
+        assertEquals(12 to 13, cols[Service.AIR_FILTER])
+        assertEquals(14 to null, cols[Service.BRAKES])
+        assertEquals(null, cols[Service.OIL])
+    }
+
+    @Test
     fun noFillUpsFallsBackToNextFreeRow() {
         assertEquals(6, GasSheet.serviceRow(emptyList(), 50_000.0, emptySet()))
         assertEquals(12, GasSheet.serviceRow(listOf(fill(8, null)), 50_000.0, setOf(6, 11)))

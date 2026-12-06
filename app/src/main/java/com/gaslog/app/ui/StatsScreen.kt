@@ -95,15 +95,21 @@ fun StatsScreen(vm: GasViewModel, cfg: LogConfig) {
         }
     }
 
-    Section("Maintenance") {
-        Service.entries.forEach { s ->
-            val status = vm.serviceStatus(car, s)
+    for ((title, consumable) in listOf("Maintenance" to false, "Consumables" to true)) {
+        Section(title) {
+            Service.entries.filter { it.consumable == consumable }.forEach { s ->
+                val status = vm.serviceStatus(car, s)
+                Text(
+                    status.text,
+                    fontWeight = if (status.warn) FontWeight.SemiBold else FontWeight.Normal,
+                )
+            }
             Text(
-                status.text,
-                fontWeight = if (status.warn) FontWeight.SemiBold else FontWeight.Normal,
+                if (consumable) "Log replacements from the Consumables card at the bottom of the Log tab."
+                else "Log services from the Car card on the Log tab.",
+                style = MaterialTheme.typography.bodySmall, color = muted(),
             )
         }
-        Text("Log services from the Car card on the Log tab.", style = MaterialTheme.typography.bodySmall, color = muted())
     }
 }
 

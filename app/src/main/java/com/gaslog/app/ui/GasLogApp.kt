@@ -49,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -280,12 +281,14 @@ private fun LogScreen(vm: GasViewModel, cfg: LogConfig) {
         LiveScanCard(vm)
         PhotoCard(vm)
         FormCard(vm, cfg)
+        vm.car?.let { car ->
+            Section("Consumables") { ServiceRows(vm, car, Service.entries.filter { it.consumable }) }
+        }
     }
 }
 
 @Composable
 private fun CarCard(vm: GasViewModel, cfg: LogConfig) {
-    var logging by remember { mutableStateOf<Service?>(null) }
     val current = vm.car
     Section("Car") {
         if (cfg.cars.isEmpty()) Text("No car tabs yet.", color = muted())
@@ -301,32 +304,39 @@ private fun CarCard(vm: GasViewModel, cfg: LogConfig) {
                 style = MaterialTheme.typography.bodySmall,
                 color = muted(),
             )
-            Service.entries.forEach { s ->
-                val st = vm.serviceStatus(current, s)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        st.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (st.warn) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (st.warn) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { logging = s }, enabled = !vm.loading) { Text("Log") }
-                }
-            }
+            ServiceRows(vm, current, Service.entries.filter { !it.consumable })
             if (current.fills.isNotEmpty() && vm.editingRow == null) {
                 TextButton(onClick = { vm.startEditLast() }) { Text("Edit last fill-up") }
             }
         }
     }
+}
+
+/** One "due in … mi" line with a Log button per service, plus the odometer dialog that logs it. */
+@Composable
+private fun ServiceRows(vm: GasViewModel, car: Car, services: List<Service>) {
+    var logging by remember { mutableStateOf<Service?>(null) }
+    services.forEach { s ->
+        val st = vm.serviceStatus(car, s)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                st.text,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (st.warn) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (st.warn) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { logging = s }, enabled = !vm.loading) { Text("Log") }
+        }
+    }
     val s = logging
-    if (s != null && current != null) {
+    if (s != null) {
         TextDialog(
             title = "Log ${s.title.lowercase()}",
             label = "Odometer",
             confirm = "Log it",
-            initial = current.lastOdo?.let { GasViewModel.trimNum(it) }.orEmpty(),
-            message = "Adds today's ${s.title.lowercase()} to the ${current.name} tab.",
+            initial = car.lastOdo?.let { GasViewModel.trimNum(it) }.orEmpty(),
+            message = "Adds today's ${s.title.lowercase()} to the ${car.name} tab.",
             numeric = true,
             onDismiss = { logging = null },
             onConfirm = { odo -> logging = null; vm.logService(s, odo) },
@@ -670,8 +680,7 @@ private fun DoneCard(vm: GasViewModel, s: SaveResult) {
 @Composable
 private fun SettingsDialog(vm: GasViewModel) {
     var key by remember { mutableStateOf("") }
-    var oil by remember { mutableStateOf(vm.oilInterval.toString()) }
-    var tires by remember { mutableStateOf(vm.tireInterval.toString()) }
+    val miles = remember { mutableStateMapOf<Service, String>().apply { Service.entries.forEach { put(it, vm.interval(it).toString()) } } }
     val uri = LocalUriHandler.current
     AlertDialog(
         onDismissRequest = { vm.showSettings = false },
@@ -710,17 +719,18 @@ private fun SettingsDialog(vm: GasViewModel) {
 
                 HorizontalDivider()
                 Text("Maintenance reminders (miles between)", fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = oil, onValueChange = { oil = it }, label = { Text("Oil") }, singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = tires, onValueChange = { tires = it }, label = { Text("Tires") }, singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f),
-                    )
+                Service.entries.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { s ->
+                            OutlinedTextField(
+                                value = miles.getValue(s), onValueChange = { miles[s] = it }, label = { Text(s.title) }, singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
                 }
-                TextButton(onClick = { vm.setIntervals(oil, tires) }) { Text("Save intervals") }
+                TextButton(onClick = { vm.setIntervals(miles) }) { Text("Save intervals") }
 
                 HorizontalDivider()
                 Row(verticalAlignment = Alignment.CenterVertically) {

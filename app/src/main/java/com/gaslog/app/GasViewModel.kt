@@ -99,10 +99,8 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var update by mutableStateOf<Updates.Release?>(null)
         private set
-    var oilInterval by mutableStateOf(prefs.oilInterval)
-        private set
-    var tireInterval by mutableStateOf(prefs.tireInterval)
-        private set
+    private val intervals = mutableStateMapOf<Service, Int>().apply { Service.entries.forEach { put(it, prefs.interval(it)) } }
+    fun interval(s: Service): Int = intervals.getValue(s)
     var stationCount by mutableStateOf(stations.count())
         private set
     var locationAsked by mutableStateOf(prefs.locationAsked)
@@ -819,7 +817,7 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
         val info = c.services[s]
         val last = info?.lastMileage
         val odoNow = c.lastOdo
-        val interval = if (s == Service.OIL) oilInterval else tireInterval
+        val interval = interval(s)
         if (last == null || odoNow == null) {
             return ServiceStatus(s, "${s.title}: none logged yet", false, false)
         }
@@ -850,9 +848,11 @@ class GasViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setIntervals(oil: String, tires: String) {
-        GasSheet.num(oil)?.toInt()?.takeIf { it in 500..50_000 }?.let { prefs.oilInterval = it; oilInterval = it }
-        GasSheet.num(tires)?.toInt()?.takeIf { it in 500..50_000 }?.let { prefs.tireInterval = it; tireInterval = it }
+    /** Saves the intervals that are sensible numbers; the rest keep their old value. */
+    fun setIntervals(miles: Map<Service, String>) {
+        for ((s, text) in miles) {
+            GasSheet.num(text)?.toInt()?.takeIf { it in 500..200_000 }?.let { prefs.setInterval(s, it); intervals[s] = it }
+        }
     }
 
     /* ───────────── updates & quick launch ───────────── */

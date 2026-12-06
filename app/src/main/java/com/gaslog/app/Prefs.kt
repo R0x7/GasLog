@@ -21,14 +21,9 @@ class Prefs(context: Context) {
         get() = str("geminiKey").orEmpty()
         set(v) = put("geminiKey", v)
 
-    /** Miles between oil changes / tire rotations, for reminders. */
-    var oilInterval: Int
-        get() = p.getInt("oilInterval", 5000)
-        set(v) = p.edit().putInt("oilInterval", v).apply()
-
-    var tireInterval: Int
-        get() = p.getInt("tireInterval", 5000)
-        set(v) = p.edit().putInt("tireInterval", v).apply()
+    /** Miles between one kind of service, for reminders. */
+    fun interval(s: Service): Int = p.getInt(s.intervalKey, s.defaultInterval)
+    fun setInterval(s: Service, v: Int) = p.edit().putInt(s.intervalKey, v).apply()
 
     /** True once the "remember stations by location?" question has been answered. */
     var locationAsked: Boolean

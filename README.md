@@ -26,6 +26,9 @@ and **their own** free Gemini key.
 - **MPG drop alert** — warns when a tank comes in 15%+ below your usual mpg.
 - **Maintenance reminders** — reads the OIL CHANGES / Tire Rotation columns, shows when each is due
   (intervals in Settings) and logs new ones on the row of the fill-up with the closest odometer reading.
+- **Consumables** — the same for the cabin filter, engine air filter and brake pads, in their own card
+  at the bottom of the Log tab. Their columns (Cabin Filter / Air Filter / Brakes + Mileage) are added
+  to the car's tab the first time you log one.
 - **Remembers stations** — with location allowed, the place is filled in when you're back at a station
   you've used (kept on the phone only).
 - **Works offline** — fill-ups saved without signal are queued and sent when you're back online.

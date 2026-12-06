@@ -27,9 +27,21 @@ data class Fill(
     val partial: Boolean get() = Notes.isPartial(notes)
 }
 
-enum class Service(val title: String, val headerMatch: String, val header: String, val noteWord: String) {
-    OIL("Oil change", "oil change", "OIL CHANGES", "oil change"),
-    TIRES("Tire rotation", "tire rotation", "Tire Rotation", "tire rotation"),
+enum class Service(
+    val title: String,
+    val headerMatch: String,
+    val header: String,
+    val noteWord: String,
+    val intervalKey: String,   // Prefs key for the miles between
+    val defaultInterval: Int,
+    val consumable: Boolean = false,
+) {
+    OIL("Oil change", "oil change", "OIL CHANGES", "oil change", "oilInterval", 5_000),
+    TIRES("Tire rotation", "tire rotation", "Tire Rotation", "tire rotation", "tireInterval", 5_000),
+    // Cabin comes before air: a "Cabin Air Filter" column must not be read as the engine air filter.
+    CABIN_FILTER("Cabin filter", "cabin", "Cabin Filter", "cabin filter", "cabinFilterInterval", 15_000, true),
+    AIR_FILTER("Air filter", "air filter", "Air Filter", "air filter", "airFilterInterval", 30_000, true),
+    BRAKES("Brake pads", "brake", "Brakes", "brake pads", "brakesInterval", 50_000, true),
 }
 
 /** Where a service is recorded in a tab, and the last mileage found there. */

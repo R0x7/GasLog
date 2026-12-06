@@ -11,7 +11,8 @@ import kotlin.math.abs
  *   A date | B trip / odometer | C trip a | D place | E octane | F $/G | G gallons | H cost | I notes
  * Columns after I are the owner's formulas (calc cost, mpg, $/mile, ...). The app never overwrites them;
  * it only copies the formula block down into a new row when that row has none yet.
- * Oil changes / tire rotations live in columns headed "OIL CHANGES" / "Tire Rotation" (+ "Mileage").
+ * Services (oil changes, tire rotations, filters, brakes) live in columns headed "OIL CHANGES",
+ * "Tire Rotation", "Air Filter", ... (+ "Mileage").
  */
 object GasSheet {
     private val SUMMARY = setOf("total", "average", "maximum", "minimum")
@@ -161,11 +162,13 @@ object GasSheet {
     }
 
     /** Finds service header columns (after the notes column). Value = (header col, mileage col?) 1-based. */
-    private fun serviceColumns(header: List<Any?>): Map<Service, Pair<Int, Int?>> {
+    internal fun serviceColumns(header: List<Any?>): Map<Service, Pair<Int, Int?>> {
         val h = header.map { text(it).lowercase() }
         val out = mutableMapOf<Service, Pair<Int, Int?>>()
+        val taken = mutableSetOf<Int>() // a column belongs to the first service that matches it
         for (s in Service.entries) {
-            val idx = h.indices.firstOrNull { it >= NOTES_COL && h[it].contains(s.headerMatch) } ?: continue
+            val idx = h.indices.firstOrNull { it >= NOTES_COL && it !in taken && h[it].contains(s.headerMatch) } ?: continue
+            taken += idx
             val mileage = if (h.getOrNull(idx + 1) == "mileage") idx + 2 else null
             out[s] = (idx + 1) to mileage
         }
@@ -244,7 +247,7 @@ object GasSheet {
     }
 
     /**
-     * Logs an oil change / tire rotation: a note ("oil change 11/5/26") plus the odometer, on the row of the
+     * Logs a service: a note ("oil change 11/5/26") plus the odometer, on the row of the
      * fill-up whose odometer is closest to [odo] (see [serviceRow]). Adds the columns to the right of the
      * existing headers if missing. Returns the row written.
      */
@@ -258,7 +261,7 @@ object GasSheet {
             val block = sc.batchGet(id, listOf("$q!${col(start)}1:${col(start + 13)}")).first()
             fun empty(x: Int) = block.all { text(it.getOrNull(x - start)).isEmpty() }
             val free = (start until start + 13).firstOrNull { empty(it) && empty(it + 1) }
-                ?: throw IOException("Couldn't find two empty columns for ${service.title.lowercase()}s.")
+                ?: throw IOException("Couldn't find two empty columns to log the ${service.title.lowercase()}.")
             if (free + 1 > tab.colCount) {
                 sc.batchUpdate(id, JSONArray().put(JSONObject().put("appendDimension",
                     JSONObject().put("sheetId", tab.id).put("dimension", "COLUMNS").put("length", free + 1 - tab.colCount))))
