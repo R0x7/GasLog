@@ -43,13 +43,22 @@ object GasSheet {
     /**
      * Reads the data columns from a header row; the left-most matching column wins. Null unless it has
      * date, odometer, and trip a or gallons, which is what makes a tab a car's log.
+     *
+     * A tab that starts "date | trip.. or odo.. | trip a" is the original fixed layout: those three are
+     * taken as they are, and a field whose name isn't found anywhere keeps its old A–I position, so a
+     * log that worked before this lookup existed is read and written exactly as it was.
      */
     fun columns(header: List<Any?>): Columns? {
         val h = header.map { text(it).lowercase().replace(Regex("\\s+"), " ") }
         val at = mutableMapOf<Field, Int>()
+        val b = h.getOrNull(1).orEmpty()
+        val classic = h.getOrNull(0) == "date" && h.getOrNull(2) == "trip a" && (b.startsWith("trip") || b.startsWith("odo"))
+        if (classic) { at[Field.DATE] = 0; at[Field.ODO] = 1; at[Field.TRIP] = 2 }
         for (f in Field.entries) {
+            if (f in at) continue
             h.indices.firstOrNull { it !in at.values && f.match(h[it]) }?.let { at[f] = it }
         }
+        if (classic) for (f in Field.entries) if (f !in at && f.ordinal !in at.values) at[f] = f.ordinal
         val ok = Field.DATE in at && Field.ODO in at && (Field.TRIP in at || Field.GALLONS in at)
         return if (ok) Columns(at) else null
     }

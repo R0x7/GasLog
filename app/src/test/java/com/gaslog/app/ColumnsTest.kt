@@ -16,10 +16,19 @@ class ColumnsTest {
     }
 
     @Test
-    fun oldOwnerHeaderStillMatches() {
-        val c = GasSheet.columns(listOf("Date", "Trip / Odometer", "Trip A", "Place"))!!
-        assertEquals(1, c.at[Field.ODO])
-        assertEquals(2, c.at[Field.TRIP])
+    fun originalLayoutKeepsItsPositionsWhateverTheHeadersSay() {
+        // B only has to start with "trip" or "odo"; unrecognised (or missing) D–I headers stay where they were.
+        val c = GasSheet.columns(listOf("Date", "Trip", "Trip A", "Where at", "Octane", "per gal", "Gallons", "Paid"))!!
+        assertEquals(Field.entries.associateWith { it.ordinal }, c.at)
+    }
+
+    @Test
+    fun originalLayoutStillFollowsAMovedNamedColumn() {
+        val c = GasSheet.columns(listOf("date", "odometer", "trip a", "gallons", "cost", "place", "octane", "\$/G", "notes"))!!
+        assertEquals(3, c.at[Field.GALLONS])
+        assertEquals(4, c.at[Field.COST])
+        assertEquals(5, c.at[Field.PLACE])
+        assertEquals(8, c.last)
     }
 
     @Test
