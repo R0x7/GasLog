@@ -28,7 +28,7 @@ class ServiceRowTest {
     @Test
     fun cabinAirFilterColumnIsNotTheEngineAirFilter() {
         val header = List(9) { "x" } + listOf("Cabin Air Filter", "Mileage", "Air Filter", "Mileage", "Brake pads")
-        val cols = GasSheet.serviceColumns(header)
+        val cols = GasSheet.serviceColumns(header, 9)
         assertEquals(10 to 11, cols[Service.CABIN_FILTER])
         assertEquals(12 to 13, cols[Service.AIR_FILTER])
         assertEquals(14 to null, cols[Service.BRAKES])

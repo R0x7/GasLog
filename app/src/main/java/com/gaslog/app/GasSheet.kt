@@ -7,17 +7,61 @@ import java.time.LocalDate
 import kotlin.math.abs
 
 /**
- * Gas-log rules for a spreadsheet. Every car is a tab whose columns start:
- *   A date | B trip / odometer | C trip a | D place | E octane | F $/G | G gallons | H cost | I notes
- * Columns after I are the owner's formulas (calc cost, mpg, $/mile, ...). The app never overwrites them;
- * it only copies the formula block down into a new row when that row has none yet.
+ * Gas-log rules for a spreadsheet. Every car is a tab whose row 1 names its columns: date, odometer,
+ * trip a, place, octane, $/G, gallons, cost, notes (see [Field] for the names accepted). Columns are found
+ * by those names, in any order; a log this app creates uses A–I in that order.
+ * Columns after the last of those are the owner's formulas (calc cost, mpg, $/mile, ...). The app never
+ * overwrites them; it only copies the formula block down into a new row when that row has none yet.
  * Services (oil changes, tire rotations, filters, brakes) live in columns headed "OIL CHANGES",
  * "Tire Rotation", "Air Filter", ... (+ "Mileage").
  */
 object GasSheet {
     private val SUMMARY = setOf("total", "average", "maximum", "minimum")
-    private const val NOTES_COL = 9 // column I, 1-based
+    private const val NOTES_COL = 9 // column I, 1-based: the last data column of a log this app creates
     private const val MAX_COLS = 30
+
+    /** A fill-up field and the row-1 headers (lower case, single spaces) that name its column. */
+    enum class Field(val match: (String) -> Boolean) {
+        DATE({ it == "date" }),
+        ODO({ it.contains("odometer") || it == "odo" }),
+        TRIP({ it in setOf("trip a", "trip", "trip miles", "miles", "miles driven") }),
+        PLACE({ it in setOf("place", "station", "gas station", "location", "where") }),
+        OCTANE({ it in setOf("octane", "grade") }),
+        PPG({ it in setOf("\$/g", "\$/gal", "\$/gallon", "price", "price/gal", "price per gallon", "ppg") }),
+        GALLONS({ it in setOf("gallons", "gallon", "gal", "gals") }),
+        COST({ it in setOf("cost", "total cost", "total", "\$", "amount") }),
+        NOTES({ it in setOf("notes", "note", "comments", "comment") }),
+    }
+
+    /** 0-based column of each field found in row 1. */
+    class Columns(val at: Map<Field, Int>) {
+        /** 0-based index of the right-most data column; the owner's formulas start after it. */
+        val last: Int = at.values.max()
+        operator fun get(r: List<Any?>, f: Field): Any? = at[f]?.let { r.getOrNull(it) }
+    }
+
+    /**
+     * Reads the data columns from a header row; the left-most matching column wins. Null unless it has
+     * date, odometer, and trip a or gallons, which is what makes a tab a car's log.
+     *
+     * A tab that starts "date | trip.. or odo.. | trip a" is the original fixed layout: those three are
+     * taken as they are, and a field whose name isn't found anywhere keeps its old A–I position, so a
+     * log that worked before this lookup existed is read and written exactly as it was.
+     */
+    fun columns(header: List<Any?>): Columns? {
+        val h = header.map { text(it).lowercase().replace(Regex("\\s+"), " ") }
+        val at = mutableMapOf<Field, Int>()
+        val b = h.getOrNull(1).orEmpty()
+        val classic = h.getOrNull(0) == "date" && h.getOrNull(2) == "trip a" && (b.startsWith("trip") || b.startsWith("odo"))
+        if (classic) { at[Field.DATE] = 0; at[Field.ODO] = 1; at[Field.TRIP] = 2 }
+        for (f in Field.entries) {
+            if (f in at) continue
+            h.indices.firstOrNull { it !in at.values && f.match(h[it]) }?.let { at[f] = it }
+        }
+        if (classic) for (f in Field.entries) if (f !in at && f.ordinal !in at.values) at[f] = f.ordinal
+        val ok = Field.DATE in at && Field.ODO in at && (Field.TRIP in at || Field.GALLONS in at)
+        return if (ok) Columns(at) else null
+    }
     private const val HEADER_SCAN = "AZ"
 
     /** Headers J–N of logs this app creates (lower case). */
@@ -50,13 +94,15 @@ object GasSheet {
         val (title, tabs) = sc.spreadsheet(id)
         val grid = tabs.filter { it.isGrid && !it.title.contains("template", ignoreCase = true) }
         val heads = sc.batchGet(id, grid.map { quote(it.title) + "!A1:${HEADER_SCAN}1" })
-        val carIdx = grid.indices.filter { isCarHeader(heads.getOrNull(it)?.firstOrNull()) }
+        val allCols = grid.indices.map { columns(heads.getOrNull(it)?.firstOrNull().orEmpty()) }
+        val carIdx = grid.indices.filter { allCols[it] != null }
         val carTabs = carIdx.map { grid[it] }
         val carHeads = carIdx.map { heads.getOrNull(it)?.firstOrNull().orEmpty() }
-        val data = sc.batchGet(id, carTabs.map { quote(it.title) + "!A1:I" })
+        val carCols = carIdx.map { allCols[it]!! }
+        val data = sc.batchGet(id, carTabs.mapIndexed { i, t -> quote(t.title) + "!A1:" + col(carCols[i].last + 1) })
 
         // Maintenance columns: one range per (car, service) that exists.
-        val svcCols = carHeads.map { serviceColumns(it) }
+        val svcCols = carHeads.mapIndexed { i, h -> serviceColumns(h, carCols[i].last + 1) }
         val svcRanges = mutableListOf<String>()
         val svcKeys = mutableListOf<Pair<Int, Service>>()
         carTabs.forEachIndexed { i, tab ->
@@ -69,7 +115,7 @@ object GasSheet {
 
         val placeCounts = LinkedHashMap<String, Pair<String, Int>>()
         val cars = carTabs.mapIndexed { i, tab ->
-            val s = scan(data.getOrElse(i) { emptyList() })
+            val s = scan(data.getOrElse(i) { emptyList() }, carCols[i])
             for (p in s.places) {
                 val key = p.lowercase()
                 val n = placeCounts[key]?.second ?: 0
@@ -87,7 +133,7 @@ object GasSheet {
         return LogConfig(title, cars, places)
     }
 
-    private class Scan(
+    internal class Scan(
         val nextRow: Int,
         val lastOdo: Double?,
         val lastDate: String,
@@ -96,8 +142,12 @@ object GasSheet {
         val fills: List<Fill>,
     )
 
-    /** rows = columns A–I from row 1. Next row = first row after the last one with anything in A–H. */
-    private fun scan(rows: List<List<Any?>>): Scan {
+    /**
+     * rows = the tab from row 1, at least through [cols]' last column. Next row = first row after the
+     * last one with anything in a data column other than notes.
+     */
+    internal fun scan(rows: List<List<Any?>>, cols: Columns): Scan {
+        val filledCols = cols.at.filterKeys { it != Field.NOTES }.values
         var lastFilled = 1
         var lastOdo: Double? = null
         var lastDate = ""
@@ -108,31 +158,32 @@ object GasSheet {
         val fills = mutableListOf<Fill>()
         for (i in 1 until rows.size) {
             val r = rows[i]
-            if ((0 until 8).any { text(r.getOrNull(it)).isNotEmpty() }) lastFilled = i + 1
-            if (text(r.getOrNull(0)).lowercase() in SUMMARY) continue
+            if (filledCols.any { text(r.getOrNull(it)).isNotEmpty() }) lastFilled = i + 1
+            // Total/Average/... labels sit in column A, or in the date column.
+            if (text(r.getOrNull(0)).lowercase() in SUMMARY || text(cols[r, Field.DATE]).lowercase() in SUMMARY) continue
 
-            val d = text(r.getOrNull(0))
+            val d = text(cols[r, Field.DATE])
             if (d.isNotEmpty()) {
                 runningDate = d
-                runningLocal = parseSheetDate(r.getOrNull(0), runningLocal) ?: runningLocal
+                runningLocal = parseSheetDate(cols[r, Field.DATE], runningLocal) ?: runningLocal
             }
-            val odo = num(r.getOrNull(1))
+            val odo = num(cols[r, Field.ODO])
             if (odo != null && odo > 0) {
                 lastOdo = odo
                 lastDate = runningDate
             }
-            val oct = num(r.getOrNull(4))
+            val oct = num(cols[r, Field.OCTANE])
             if (oct != null && oct >= 80 && oct <= 100) lastOctane = oct
-            val place = text(r.getOrNull(3))
+            val place = text(cols[r, Field.PLACE])
             if (place.isNotEmpty() && odo != null) places += place
 
-            val gallons = num(r.getOrNull(6))
-            val cost = num(r.getOrNull(7))
+            val gallons = num(cols[r, Field.GALLONS])
+            val cost = num(cols[r, Field.COST])
             if (odo != null || gallons != null || cost != null) {
                 fills += Fill(
-                    row = i + 1, date = runningLocal, odo = odo, tripA = num(r.getOrNull(2)), place = place,
-                    octane = oct, ppg = num(r.getOrNull(5)), gallons = gallons, cost = cost,
-                    notes = text(r.getOrNull(8)),
+                    row = i + 1, date = runningLocal, odo = odo, tripA = num(cols[r, Field.TRIP]), place = place,
+                    octane = oct, ppg = num(cols[r, Field.PPG]), gallons = gallons, cost = cost,
+                    notes = text(cols[r, Field.NOTES]),
                 )
             }
         }
@@ -161,13 +212,16 @@ object GasSheet {
         return null
     }
 
-    /** Finds service header columns (after the notes column). Value = (header col, mileage col?) 1-based. */
-    internal fun serviceColumns(header: List<Any?>): Map<Service, Pair<Int, Int?>> {
+    /**
+     * Finds service header columns at 0-based index [from] or later (past the data columns).
+     * Value = (header col, mileage col?) 1-based.
+     */
+    internal fun serviceColumns(header: List<Any?>, from: Int): Map<Service, Pair<Int, Int?>> {
         val h = header.map { text(it).lowercase() }
         val out = mutableMapOf<Service, Pair<Int, Int?>>()
         val taken = mutableSetOf<Int>() // a column belongs to the first service that matches it
         for (s in Service.entries) {
-            val idx = h.indices.firstOrNull { it >= NOTES_COL && it !in taken && h[it].contains(s.headerMatch) } ?: continue
+            val idx = h.indices.firstOrNull { it >= from && it !in taken && h[it].contains(s.headerMatch) } ?: continue
             taken += idx
             val mileage = if (h.getOrNull(idx + 1) == "mileage") idx + 2 else null
             out[s] = (idx + 1) to mileage
@@ -198,13 +252,15 @@ object GasSheet {
     /* ───────────── writing ───────────── */
 
     /**
-     * Writes a fill-up. New entries go on the next empty row (formulas copied down if missing);
-     * with [editRow], that row's A–I are replaced (blank fields are cleared).
+     * Writes a fill-up into the columns named in row 1. New entries go on the next empty row (formulas
+     * copied down if missing); with [editRow], that row's data cells are replaced (blank fields are cleared).
      */
     fun save(sc: SheetsClient, id: String, car: Car, e: Entry, editRow: Int? = null): SaveResult {
         val tab = findTab(sc, id, car)
         val q = quote(tab.title)
-        val row = editRow ?: scan(sc.batchGet(id, listOf("$q!A1:I")).first()).nextRow
+        val rows = sc.batchGet(id, listOf("$q!A1:$HEADER_SCAN")).first()
+        val cols = columnsOf(tab, rows.firstOrNull())
+        val row = editRow ?: scan(rows, cols).nextRow
 
         if (row > tab.rowCount) {
             sc.batchUpdate(id, JSONArray().put(JSONObject().put("appendDimension",
@@ -213,37 +269,45 @@ object GasSheet {
 
         // New rows skip blanks (null); edits clear them ("").
         fun cell(v: Any?): Any? = v ?: if (editRow != null) "" else null
-        sc.update(id, "$q!A$row:I$row", listOf(listOf(
-            e.dateSerial, cell(e.odo), cell(e.tripA), cell(e.place.ifBlank { null }), cell(e.octane),
-            cell(e.ppg), cell(e.gallons), cell(e.cost), cell(e.notes.ifBlank { null }),
-        )))
+        val values = mapOf(
+            Field.DATE to e.dateSerial, Field.ODO to e.odo, Field.TRIP to e.tripA, Field.PLACE to e.place.ifBlank { null },
+            Field.OCTANE to e.octane, Field.PPG to e.ppg, Field.GALLONS to e.gallons, Field.COST to e.cost,
+            Field.NOTES to e.notes.ifBlank { null },
+        )
+        // Columns between the data columns that aren't one of them stay null, so they're left alone.
+        val line = MutableList<Any?>(cols.last + 1) { null }
+        for ((f, c) in cols.at) line[c] = cell(values[f])
+        sc.update(id, "$q!A$row:${col(cols.last + 1)}$row", listOf(line))
 
+        val dateCol = cols.at.getValue(Field.DATE)
         val requests = JSONArray()
         requests.put(JSONObject().put("repeatCell", JSONObject()
-            .put("range", grid(tab.id, row - 1, row, 0, 1))
+            .put("range", grid(tab.id, row - 1, row, dateCol, dateCol + 1))
             .put("cell", JSONObject().put("userEnteredFormat", JSONObject()
                 .put("numberFormat", JSONObject().put("type", "DATE").put("pattern", "M/d/yy"))))
             .put("fields", "userEnteredFormat.numberFormat")))
-        if (editRow == null) addFormulas(sc, id, tab, q, row, requests)
+        if (editRow == null) addFormulas(sc, id, tab, q, row, cols.last + 1, requests)
         sc.batchUpdate(id, requests)
 
-        val res = sc.batchGet(id, listOf("$q!J1:O1", "$q!J$row:O$row"))
+        val res = sc.batchGet(id, listOf("$q!A1:${HEADER_SCAN}1", "$q!A$row:$HEADER_SCAN$row"))
         val head = res.getOrElse(0) { emptyList() }.firstOrNull().orEmpty().map { text(it).lowercase() }
         val vals = res.getOrElse(1) { emptyList() }.firstOrNull().orEmpty()
         fun pick(name: String): Double? = head.indexOf(name).takeIf { it >= 0 }?.let { num(vals.getOrNull(it)) }
         return SaveResult(tab.title, row, pick("mpg"), pick("\$/mile"), edited = editRow != null)
     }
 
-    /** Clears A–I of [row] (an entry just saved), after checking it still holds that odometer reading. */
+    /** Clears the data cells of [row] (an entry just saved), after checking it still holds that odometer reading. */
     fun clearRow(sc: SheetsClient, id: String, car: Car, row: Int, expectOdo: Double?) {
         val tab = findTab(sc, id, car)
         val q = quote(tab.title)
-        val current = sc.batchGet(id, listOf("$q!A$row:I$row")).first().firstOrNull().orEmpty()
-        val odo = num(current.getOrNull(1))
+        val got = sc.batchGet(id, listOf("$q!A1:${HEADER_SCAN}1", "$q!A$row:$HEADER_SCAN$row"))
+        val cols = columnsOf(tab, got.getOrElse(0) { emptyList() }.firstOrNull())
+        val current = got.getOrElse(1) { emptyList() }.firstOrNull().orEmpty()
+        val odo = num(cols[current, Field.ODO])
         if (expectOdo != null && (odo == null || abs(odo - expectOdo) > 0.5)) {
             throw IOException("Row $row changed in the sheet since saving, so it wasn't touched.")
         }
-        sc.batchClear(id, listOf("$q!A$row:I$row"))
+        sc.batchClear(id, cols.at.values.map { "$q!${col(it + 1)}$row" })
     }
 
     /**
@@ -255,9 +319,10 @@ object GasSheet {
         val tab = findTab(sc, id, car)
         val q = quote(tab.title)
         val header = sc.batchGet(id, listOf("$q!A1:${HEADER_SCAN}1")).first().firstOrNull().orEmpty()
-        val cols: Pair<Int, Int?> = serviceColumns(header)[service] ?: run {
+        val data = columnsOf(tab, header)
+        val cols: Pair<Int, Int?> = serviceColumns(header, data.last + 1)[service] ?: run {
             val lastHeader = header.indexOfLast { text(it).isNotEmpty() } + 1
-            val start = maxOf(lastHeader + 1, NOTES_COL + 6)
+            val start = maxOf(lastHeader + 1, data.last + 1 + 6)
             val block = sc.batchGet(id, listOf("$q!${col(start)}1:${col(start + 13)}")).first()
             fun empty(x: Int) = block.all { text(it.getOrNull(x - start)).isEmpty() }
             val free = (start until start + 13).firstOrNull { empty(it) && empty(it + 1) }
@@ -271,9 +336,9 @@ object GasSheet {
         }
 
         val (c, mc) = cols
-        val got = sc.batchGet(id, listOf("$q!${col(c)}2:${col(mc ?: c)}", "$q!A1:I"))
+        val got = sc.batchGet(id, listOf("$q!${col(c)}2:${col(mc ?: c)}", "$q!A1:${col(data.last + 1)}"))
         val used = got.getOrElse(0) { emptyList() }
-        val fills = scan(got.getOrElse(1) { emptyList() }).fills
+        val fills = scan(got.getOrElse(1) { emptyList() }, data).fills
         val occupied = used.indices.filter { i -> used[i].any { text(it).isNotEmpty() } }.map { it + 2 }.toSet()
         val row = serviceRow(fills, odo, occupied)
 
@@ -302,18 +367,19 @@ object GasSheet {
     }
 
     /**
-     * If the new row has no formula in column J, copy the run of formula cells from the nearest
-     * data row above (skipping Total/Average/Max/Min). Only fills cells that are empty.
-     * Logs this app created get their formulas written directly.
+     * If the new row has no formula in its first column after the data ([first], 0-based), copy the run of
+     * formula cells from the nearest data row above (skipping Total/Average/Max/Min). Only fills cells
+     * that are empty. Logs this app created get their formulas written directly.
      */
-    private fun addFormulas(sc: SheetsClient, id: String, tab: Tab, q: String, row: Int, requests: JSONArray) {
+    private fun addFormulas(sc: SheetsClient, id: String, tab: Tab, q: String, row: Int, first: Int, requests: JSONArray) {
         val lastCol = minOf(tab.colCount, MAX_COLS)
-        if (lastCol <= NOTES_COL) return
-        val width = lastCol - NOTES_COL
+        if (lastCol <= first) return
+        val width = lastCol - first
         val top = maxOf(2, row - 60)
+        val f0 = col(first + 1)
         val got = sc.batchGet(
             id,
-            listOf("$q!J$top:${col(lastCol)}$row", "$q!A$top:A$row", "$q!J1:N1"),
+            listOf("$q!$f0$top:${col(lastCol)}$row", "$q!A$top:A$row", "$q!${f0}1:${col(first + 5)}1"),
             "FORMULA",
         )
         val f = got.getOrElse(0) { emptyList() }
@@ -330,11 +396,11 @@ object GasSheet {
             while (k < width && cell(src, k).startsWith("=")) k++
             if ((0 until k).all { cell(row, it).isEmpty() }) {
                 requests.put(JSONObject().put("copyPaste", JSONObject()
-                    .put("source", grid(tab.id, src - 1, src, NOTES_COL, NOTES_COL + k))
-                    .put("destination", grid(tab.id, row - 1, row, NOTES_COL, NOTES_COL + k))
+                    .put("source", grid(tab.id, src - 1, src, first, first + k))
+                    .put("destination", grid(tab.id, row - 1, row, first, first + k))
                     .put("pasteType", "PASTE_NORMAL")))
             }
-        } else if (head == TEMPLATE_FORMULA_HEADERS && width >= 5) {
+        } else if (first == NOTES_COL && head == TEMPLATE_FORMULA_HEADERS && width >= 5) { // template layout: A–I data
             sc.update(id, "$q!J$row:N$row", listOf(templateFormulas(row)))
         }
     }
@@ -362,11 +428,8 @@ object GasSheet {
 
     fun quote(tab: String): String = "'" + tab.replace("'", "''") + "'"
 
-    private fun isCarHeader(r: List<Any?>?): Boolean {
-        if (r == null) return false
-        val h = (0..2).map { text(r.getOrNull(it)).lowercase() }
-        return h[0] == "date" && h[2] == "trip a" && (h[1].startsWith("trip") || h[1].startsWith("odo"))
-    }
+    private fun columnsOf(tab: Tab, header: List<Any?>?): Columns = columns(header.orEmpty())
+        ?: throw IOException("Row 1 of \"${tab.title}\" no longer names the date, odometer, and trip a or gallons columns. Fix the headers or reload the sheet in Settings.")
 
     fun num(v: Any?): Double? = when (v) {
         null -> null
